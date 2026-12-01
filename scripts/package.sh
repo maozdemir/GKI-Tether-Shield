@@ -28,6 +28,4 @@ OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 ZIP="$OUT_DIR/GKI_Tether_Shield_${TAG}.zip"
 rm -f "$ZIP"
 (cd "$STAGE" && zip -qr9 "$ZIP" .)
-# Legacy asset name kept for links to older releases.
-cp "$ZIP" "$OUT_DIR/GKI_Hotspot_Shield_${TAG}.zip"
 echo "$ZIP"

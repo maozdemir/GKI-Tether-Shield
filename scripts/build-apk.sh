@@ -41,21 +41,21 @@ CODE="$(prop versionCode)"
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-mkdir -p "$WORK/classes" "$WORK/dex"
+mkdir -p "$WORK/classes" "$WORK/dex" "$WORK/gen"
 
 # 1. Resources + manifest (version injected from module.prop).
 "$AAPT2" compile --dir "$ROOT/app/res" -o "$WORK/res.zip"
 "$AAPT2" link -I "$ANDROID_JAR" \
     --manifest "$ROOT/app/AndroidManifest.xml" \
     --version-code "$CODE" --version-name "${VERSION#v}" \
-    -o "$WORK/unsigned.apk" "$WORK/res.zip"
+    --java "$WORK/gen" -o "$WORK/unsigned.apk" "$WORK/res.zip"
 
-# 2. Code: Java -> class files -> dex.
+# 2. Code: Java (with the generated R class) -> class files -> dex.
 # android.jar replaces the JDK's class library, which javac only allows for
 # Java 8 source; d8 then compiles the classes to Android bytecode.
 "${JBIN}javac" -source 8 -target 8 -Xlint:-options -encoding UTF-8 \
     -bootclasspath "$ANDROID_JAR" \
-    -d "$WORK/classes" $(find "$ROOT/app/src" -name '*.java')
+    -d "$WORK/classes" $(find "$ROOT/app/src" "$WORK/gen" -name '*.java')
 "$D8" --release --min-api 26 --lib "$ANDROID_JAR" --output "$WORK/dex" \
     $(find "$WORK/classes" -name '*.class')
 (cd "$WORK/dex" && "${JBIN}jar" -u -M -f "$WORK/unsigned.apk" classes.dex)

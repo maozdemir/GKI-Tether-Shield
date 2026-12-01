@@ -1,0 +1,61 @@
+//go:build linux
+
+package dnsproxy
+
+import (
+	"crypto/tls"
+	"net/http"
+	"os"
+	"testing"
+
+	"github.com/maozdemir/GKI-Tether-Shield/internal/config"
+)
+
+func TestPinnedDoHAddr(t *testing.T) {
+	got, err := pinnedDoHAddr("cloudflare-dns.com:443")
+	if err != nil || got != "1.1.1.1:443" {
+		t.Fatalf("pinnedDoHAddr = %q, %v; want 1.1.1.1:443", got, err)
+	}
+	if _, err := pinnedDoHAddr("attacker.example:443"); err == nil {
+		t.Fatal("unknown hosts must not be dialed")
+	}
+}
+
+func TestDoHClientVerifiesCertificates(t *testing.T) {
+	tr, ok := dohClient.Transport.(*http.Transport)
+	if !ok {
+		t.Fatal("dohClient must use *http.Transport")
+	}
+	if cfg := tr.TLSClientConfig; cfg != nil && cfg.InsecureSkipVerify {
+		t.Fatal("DoH must verify TLS certificates")
+	}
+	if tr.TLSClientConfig == nil || tr.TLSClientConfig.MinVersion < tls.VersionTLS12 {
+		t.Fatal("DoH must require TLS 1.2+")
+	}
+}
+
+// TestDoHProvidersLive performs a real verified DoH query against every
+// provider. Opt-in: DOH_INTEGRATION=1 go test -run TestDoHProvidersLive
+func TestDoHProvidersLive(t *testing.T) {
+	if os.Getenv("DOH_INTEGRATION") != "1" {
+		t.Skip("set DOH_INTEGRATION=1 to query real DoH servers")
+	}
+	// Minimal query: ID 0x1234, RD, 1 question, example.com A IN.
+	query := []byte{0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+		7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 3, 'c', 'o', 'm', 0, 0x00, 0x01, 0x00, 0x01}
+	original := *config.Snapshot()
+	defer config.Set(original)
+	for name := range config.DoHProviders {
+		next := original
+		next.DohProvider = name
+		config.Set(next)
+		resp, err := queryDoH(query)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if resp[0] != 0x12 || resp[1] != 0x34 || resp[2]&0x80 == 0 {
+			t.Errorf("%s: unexpected DNS response header % x", name, resp[:4])
+		}
+	}
+}

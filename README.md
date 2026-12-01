@@ -84,10 +84,13 @@ Lastly, legacy userspace daemons ran a single-threaded queue and modified payloa
 ### 2. 🛡️ GoodbyeDPI / Zapret TLS ClientHello TCP Segmentation
 - Inspects initial HTTPS TLS ClientHello (SNI) and HTTP cleartext requests.
 - Splits the first data segment **inside the server name** (TLS SNI / HTTP Host) using raw socket injection, so no single packet carries the full name; falls back to a fixed byte position (`SPLIT_MODE=fixed`). Works over IPv4 and IPv6.
+- **Large TLS hellos:** a hello spread over several packets (post-quantum key shares) is followed, so the name is cut even when it arrives in a later packet. Packets are never held back.
+- **Custom cuts and disorder:** `SPLIT_MODE=custom` cuts at every `SPLIT_CUTS` position (byte numbers or `sni`, `midsni`, `endsni` with offsets); `SPLIT_DISORDER=1` sends the pieces last first.
+- Optionally sends a **fake packet** before each web handshake (`FAKE_PACKET`, off by default; zapret's `--dpi-desync=fake`): a copy carrying a host name of your choice (`FAKE_SNI`). `FAKE_FOOLING` picks what keeps the website from accepting it: `ttl` (expires on the way, `FAKE_TTL`), `badseq`, `badsum` or `md5sig` (not every server rejects it). The default is `ttl,md5sig`, so a TTL set too high is still caught by many servers. Works with splitting on or off.
 - Optionally rejects HTTP/3 (QUIC, UDP 443) so browsers fall back to TCP, where splitting applies (`BLOCK_QUIC`, off by default).
 - Evades SNI-based DPI middleboxes and domain filtering for all tethered clients (Windows, macOS, iOS, Android, Linux, consoles).
 - **Isolated to Web Ports (80, 443, 8080, 8443):** non-web protocols (BitTorrent, gaming UDP, custom ports) are never split, preventing protocol corruption.
-- Only the first 6 packets of each web connection are inspected (`connbytes`), so streaming and downloads skip DPI processing.
+- Only the first 12 packets of each web connection are inspected (`connbytes`), so streaming and downloads skip DPI processing.
 
 ### 3. 🔒 Transparent Encrypted DNS-over-HTTPS (DoH Proxy)
 - Transparently intercepts unencrypted UDP & TCP port 53 queries from tethered devices, over IPv4 and IPv6.
@@ -104,8 +107,7 @@ Lastly, legacy userspace daemons ran a single-threaded queue and modified payloa
 - **Zero Configuration:** Tethered devices require no manual DNS setup.
 
 ### 4. 🎮 Anti-Bufferbloat Fair Queueing (`fq_codel` QoS)
-- Applies Fair Queueing with Controlled Delay (`fq_codel`) on the phone's mobile-data uplink (the interface of its default route) at all times, hotspot on or off, so the phone's own games, calls and downloads get it too.
-- While the hotspot is active, it also covers the hotspot interfaces and the tethering uplink (taken from Android's tethering NAT rule), and removes that again afterwards. Wi-Fi as the phone's own connection is left alone.
+- Applies Fair Queueing with Controlled Delay (`fq_codel`) on the hotspot interfaces and the actual uplink (taken from Android's tethering NAT rule) while the hotspot is active, so several clients share the link fairly, and removes it afterwards.
 - Multi-queue links (root `mq`) keep their queues and get `fq_codel` on each one, so the modem's per-queue flow control keeps working.
 - Dynamically separates latency-sensitive gaming packets (low-payload UDP) from bulk downloads and 4K video streams, preventing ping spikes under heavy load.
 - Optional low-latency TCP sysctls (`tcp_notsent_lowat=16384`, `tcp_slow_start_after_idle=0`, `tcp_autocorking=0`; original values restored when disabled) and an enlarged `nf_conntrack_max=262144`.
@@ -180,10 +182,21 @@ TTL_ENGINE=nfqueue
 # DPI Evasion / TCP Segmentation (Zapret / GoodbyeDPI mode)
 TCP_SPLIT=1
 SPLIT_POS=2
-# Split inside the TLS SNI / HTTP Host name (auto) or always at SPLIT_POS (fixed)
+# Split inside the TLS SNI / HTTP Host name (auto), at SPLIT_POS (fixed) or at SPLIT_CUTS (custom)
 SPLIT_MODE=auto
+SPLIT_CUTS=1,midsni
+# Send the pieces in reverse order
+SPLIT_DISORDER=0
 # Reject HTTP/3 (QUIC, UDP 443) so browsers fall back to TCP, where splitting applies
 BLOCK_QUIC=0
+# Send a decoy handshake before the real one that the website never accepts.
+# FAKE_FOOLING: ttl, badseq, badsum, md5sig (comma-separated). FAKE_TTL (1-32)
+# depends on the carrier: too low does nothing, too high breaks connections.
+FAKE_PACKET=0
+FAKE_TTL=2
+# Host name the decoy carries (TLS SNI / HTTP Host)
+FAKE_SNI=www.google.com
+FAKE_FOOLING=ttl,md5sig
 # First of 4 consecutive NFQUEUE numbers (6464-6467); change only on conflicts
 QUEUE_NUM=6464
 
@@ -332,12 +345,16 @@ All Generic Kernel Image (GKI) kernels (5.4, 5.10, 5.15, 6.1, 6.6, 6.12+) runnin
 
 ---
 
+The dashboard, the installer messages and the companion app are in Turkish when the phone's language is Turkish, and in English otherwise.
+
+---
+
 ## 🛠️ Building from Source
 
 ### Requirements
 - Go 1.26+ (`go.mod` pins the toolchain; `GOTOOLCHAIN=auto` fetches it)
 - `zip` and a POSIX shell (Linux / macOS / WSL / Git Bash)
-- Only to change `bpf/ttl.c`: clang/LLVM and libbpf headers (`apt install clang llvm libbpf-dev`), then `go generate ./...` and commit the regenerated `ttl_bpfel.go` / `ttl_bpfel.o` (normal builds use the committed object and need no clang)
+- Only to change `internal/ttlengine/bpf/ttl.c`: clang/LLVM and libbpf headers (`apt install clang llvm libbpf-dev`), then `go generate ./...` and commit the regenerated `ttl_bpfel.go` / `ttl_bpfel.o` in `internal/ttlengine` (normal builds use the committed object and need no clang)
 - For the companion app: JDK 17 and the Android SDK (`ANDROID_HOME`) with `platforms;android-35` and `build-tools;35.0.0`
 
 ### Compiling Daemon
@@ -348,7 +365,7 @@ sh scripts/build-apk.sh   # ./HotspotShieldManager.apk from app/ (throwaway key 
 
 ### Testing
 ```bash
-go vet . && go test -race ./...   # Linux (or WSL) only: the daemon uses Linux syscalls
+go vet ./... && go test -race ./...   # Linux (or WSL) only: the daemon uses Linux syscalls
 sudo go test -race ./...          # also runs the eBPF tests: in-kernel BPF_PROG_TEST_RUN and
                                   # real tc attachment in a throwaway network namespace
 ```

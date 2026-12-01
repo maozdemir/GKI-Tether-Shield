@@ -36,13 +36,13 @@ jobs:
 
       - name: Vet and test
         run: |
-          go vet .
-          go test -race .
+          go vet ./...
+          go test -race ./...
 
       - name: eBPF tests (root)
         # Loads the TTL program into the runner's kernel (BPF_PROG_TEST_RUN)
         # and attaches it with tc in throwaway network namespaces.
-        run: sudo -E env "PATH=$PATH" go test -race -count=1 -run 'EBPF|TTLEngine' -v .
+        run: sudo -E env "PATH=$PATH" go test -race -count=1 -run 'EBPF|TTLEngine' -v ./...
 
       - name: Set up JDK
         uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
@@ -158,4 +158,4 @@ jobs:
         run: |
           gh release create "$VERSION" --target "$GITHUB_SHA" --title "$VERSION" \
             --notes-file release-notes.md \
-            dist/GKI_Tether_Shield_"$VERSION".zip dist/GKI_Hotspot_Shield_"$VERSION".zip dist/SHA256SUMS
+            dist/GKI_Tether_Shield_"$VERSION".zip dist/SHA256SUMS

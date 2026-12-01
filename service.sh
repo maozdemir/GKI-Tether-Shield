@@ -25,7 +25,7 @@ conf_value() {
 }
 
 # read_net_settings: sets TTL and QUEUE/QUEUE_END from config.conf, using the
-# same validation as the daemon (config.go) so rules and daemon agree.
+# same validation as the daemon (internal/config) so rules and daemon agree.
 read_net_settings() {
     conf_value TARGET_TTL 64
     case "$CONF_VALUE" in ''|*[!0-9]*) TTL=64 ;; *) TTL=$CONF_VALUE ;; esac
@@ -33,7 +33,7 @@ read_net_settings() {
 
     conf_value QUEUE_NUM 6464
     case "$CONF_VALUE" in ''|*[!0-9]*) QUEUE=6464 ;; *) QUEUE=$CONF_VALUE ;; esac
-    # 4 queues (NUM_QUEUES in nfqueue.go) must fit below 65536.
+    # 4 queues (NumQueues in internal/config) must fit below 65536.
     { [ "$QUEUE" -ge 1 ] && [ "$QUEUE" -le 65531 ]; } || QUEUE=6464
     QUEUE_END=$((QUEUE + 3))
 }
@@ -182,8 +182,10 @@ CHAIN=tshield_out       # the actual queueing rules
 # 1) Intercept ports 80, 443 for GoodbyeDPI / TLS SNI splitting
 # 2) Intercept packets whose TTL is not TARGET_TTL, for normalization
 # 3) Completely bypass BitTorrent, gaming UDP, and bulk file downloads
+# The daemon's own packets (socket mark, InjectMark in internal/netif) are
+# never queued: they are already as they should be.
 # Packets are spread over 4 queues (QUEUE_NUM..+3, one daemon worker per
-# queue, NUM_QUEUES in nfqueue.go) by flow hash, preserving per-flow order.
+# queue, NumQueues in internal/config) by flow hash, preserving per-flow order.
 # Falls back to a single queue if --queue-balance is unsupported.
 setup_queue_rules() {
     QUEUE_TARGET="--queue-balance $QUEUE:$QUEUE_END --queue-bypass"
@@ -194,13 +196,13 @@ setup_queue_rules() {
         iptables -t mangle -A $CHAIN -m ttl ! --ttl-eq "$TTL" -j NFQUEUE $QUEUE_TARGET
     fi
     # The TLS ClientHello / HTTP request is within the first few packets of a
-    # connection, so only those need DPI splitting. Matching just packets 1-6
+    # connection, so only those need DPI splitting. Matching just packets 1-12
     # keeps bulk HTTPS (streaming, downloads) out of userspace. Packets with
     # another TTL are still queued by the rule above for TTL normalization.
     # Falls back to queueing all web packets if xt_connbytes is unavailable.
     sysctl -w net.netfilter.nf_conntrack_acct=1 2>/dev/null
     iptables -t mangle -I $CHAIN 1 -p tcp -m multiport --dports 80,443 \
-        -m connbytes --connbytes-dir original --connbytes-mode packets --connbytes 1:6 \
+        -m connbytes --connbytes-dir original --connbytes-mode packets --connbytes 1:12 \
         -j NFQUEUE $QUEUE_TARGET 2>/dev/null ||
         iptables -t mangle -I $CHAIN 1 -p tcp -m multiport --dports 80,443 -j NFQUEUE $QUEUE_TARGET
 
@@ -214,7 +216,7 @@ setup_queue_rules() {
         ip6tables -t mangle -A $CHAIN -j NFQUEUE $QUEUE_TARGET
     # IPv6 web handshakes for DPI splitting, as for IPv4 above.
     ip6tables -t mangle -I $CHAIN 1 -p tcp -m multiport --dports 80,443 \
-        -m connbytes --connbytes-dir original --connbytes-mode packets --connbytes 1:6 \
+        -m connbytes --connbytes-dir original --connbytes-mode packets --connbytes 1:12 \
         -j NFQUEUE $QUEUE_TARGET 2>/dev/null ||
         ip6tables -t mangle -I $CHAIN 1 -p tcp -m multiport --dports 80,443 -j NFQUEUE $QUEUE_TARGET
 
@@ -232,6 +234,7 @@ setup_queue_rules() {
         for iface in $DOWNSTREAM_IFACES; do
             $ipt -t mangle -A $WAN_CHAIN -o "$iface" -j RETURN
         done
+        $ipt -t mangle -A $WAN_CHAIN -m mark --mark 0x40000000/0xffe00000 -j RETURN
         $ipt -t mangle -A $WAN_CHAIN -j $CHAIN
         $ipt -t mangle -C POSTROUTING -j $WAN_CHAIN 2>/dev/null ||
             $ipt -t mangle -A POSTROUTING -j $WAN_CHAIN
@@ -324,27 +327,6 @@ find_upstreams() {
     set +f
 }
 
-# find_mobile_default: sets MOBILE_IFACES to the interface(s) carrying the
-# phone's own default route (IPv4 and IPv6) when that is mobile data, i.e.
-# not a downstream/Wi-Fi name. Root's unmarked lookups follow the default
-# network, so this is the uplink in use even with the hotspot off.
-find_mobile_default() {
-    MOBILE_IFACES=""
-    for target in 8.8.8.8 2001:4860:4860::8888; do
-        dev=""
-        want=0
-        set -f
-        for word in $(ip route get "$target" 2>/dev/null); do
-            [ "$want" = 1 ] && { dev="$word"; break; }
-            if [ "$word" = "dev" ]; then want=1; else want=0; fi
-        done
-        set +f
-        [ -n "$dev" ] || continue
-        case "$dev" in lo|wlan*|swlan*|ap*|softap*|p2p*|wigig*|rndis*|ncm*|usb*|bt-pan*|eth*) continue ;; esac
-        case " $MOBILE_IFACES " in *" $dev "*) ;; *) MOBILE_IFACES="$MOBILE_IFACES $dev" ;; esac
-    done
-}
-
 # qos_attach IFACE: puts fq_codel on IFACE. A multi-queue link (root "mq")
 # keeps mq and gets fq_codel on each queue, so per-queue flow control (e.g.
 # Qualcomm's per-bearer queues) still works; others get it as the root.
@@ -425,26 +407,22 @@ CONF_STAMP="$MODDIR/.config_applied"
         if conf_enabled BUFFERBLOAT_QOS 1; then qos=1; else qos=0; fi
         if conf_enabled WIFI_POWER_SAVE_LOCK 1; then psl=1; else psl=0; fi
         scan_ifaces
-        MOBILE_IFACES=""
-        [ "$qos" = 1 ] && find_mobile_default
-        state="$active|$qos|$psl|$TETHER_IFACES|$UPSTREAM_IFACES|$MOBILE_IFACES"
+        state="$active|$qos|$psl|$TETHER_IFACES|$UPSTREAM_IFACES"
 
         if [ "$state" != "$applied" ]; then
             for i in $qos_ifaces; do tc qdisc del dev "$i" root 2>/dev/null; done
             for i in $psl_ifaces; do iw dev "$i" set power_save on 2>/dev/null; done
             qos_ifaces=""
             psl_ifaces=""
-            if [ "$qos" = 1 ]; then
-                # Mobile data gets fair queueing whether or not the hotspot
-                # is on; hotspot links and the tethering uplink while it is.
-                qos_want="$MOBILE_IFACES"
-                [ "$active" = 1 ] && qos_want="$qos_want $TETHER_IFACES $UPSTREAM_IFACES"
-                for i in $qos_want; do
-                    case " $qos_ifaces " in *" $i "*) continue ;; esac
-                    qos_attach "$i" && qos_ifaces="$qos_ifaces $i"
-                done
-            fi
             if [ "$active" = 1 ]; then
+                if [ "$qos" = 1 ]; then
+                    # Several clients share the hotspot links and the
+                    # tethering uplink, so both get fair queueing.
+                    for i in $TETHER_IFACES $UPSTREAM_IFACES; do
+                        case " $qos_ifaces " in *" $i "*) continue ;; esac
+                        qos_attach "$i" && qos_ifaces="$qos_ifaces $i"
+                    done
+                fi
                 if [ "$psl" = 1 ]; then
                     for i in $WIFI_IFACES; do
                         iw dev "$i" set power_save off 2>/dev/null && psl_ifaces="$psl_ifaces $i"

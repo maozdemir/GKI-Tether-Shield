@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="open_from_action">Open Hotspot Shield from the Action button in Magisk, KernelSU or APatch.</string>
+    <string name="service_not_responding">The Hotspot Shield service is not responding.\nReopen it from your root manager\'s Action button.</string>
+</resources>

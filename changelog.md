@@ -1,5 +1,10 @@
 # 🛡️ GKI-Tether-Shield Changelog
 
+## Version 4.3
+* **More TLS Desync Options**: Split TLS handshakes at custom positions, including within the SNI, send pieces out of order, and optionally block QUIC so browsers use TCP splitting.
+* **Configurable Fake Packets**: Optionally send a decoy handshake before the real one, with configurable host name, TTL and fooling methods.
+* **Turkish UI and Safety Warnings**: Added Turkish translations and warnings for settings that can disrupt connections.
+
 ## Version 4.2
 * **Fair Queueing on Mobile Data, Hotspot or Not**: `fq_codel` (Bufferbloat QoS) now runs on the phone's mobile-data connection all the time, not only while the hotspot is on, so games, calls and browsing on the phone itself stay smooth during big downloads. It follows the connection when it changes (e.g. after a reboot or a SIM switch). Wi-Fi as the phone's own connection is left alone.
 * **Safer on Multi-Queue Modems**: On connections with several transmit queues, each queue gets its own `fq_codel` instead of one queue replacing them all, so the modem's flow control keeps working.

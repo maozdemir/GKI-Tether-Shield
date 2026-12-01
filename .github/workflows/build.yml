@@ -159,4 +159,4 @@ jobs:
         run: |
           gh release create "$VERSION" --target "$GITHUB_SHA" --title "$VERSION" \
             --notes-file release-notes.md \
-            dist/GKI_Tether_Shield_"$VERSION".zip dist/GKI_Hotspot_Shield_"$VERSION".zip dist/SHA256SUMS
+            dist/GKI_Tether_Shield_"$VERSION".zip dist/SHA256SUMS

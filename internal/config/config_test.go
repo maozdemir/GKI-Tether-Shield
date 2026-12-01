@@ -1,0 +1,191 @@
+//go:build linux
+
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// withConfig installs a modified copy of the current config for one test.
+func withConfig(t *testing.T, modify func(*Config)) {
+	t.Helper()
+	original := *Snapshot()
+	next := original
+	modify(&next)
+	Set(next)
+	t.Cleanup(func() { Set(original) })
+}
+
+func TestParseConfigAppliesValidValuesOnly(t *testing.T) {
+	in := strings.Join([]string{
+		"# comment",
+		"TARGET_TTL=65",
+		"TCP_SPLIT=false",
+		"SPLIT_POS=500", // out of range: keep default
+		"DOH_PROVIDER=Quad9",
+		"DOH_ENABLED=1",
+		"QUEUE_NUM=65535", // would overflow the queue range: keep default
+		"garbage line",
+	}, "\n")
+
+	got := Parse(Default, strings.NewReader(in))
+
+	if got.TargetTTL != 65 || got.TcpSplit || got.SplitPos != Default.SplitPos ||
+		got.DohProvider != "quad9" || !got.DohEnabled || got.QueueNum != Default.QueueNum {
+		t.Fatalf("unexpected config: %+v", got)
+	}
+	if Default.TargetTTL != 64 {
+		t.Fatal("parseConfig must not mutate its base")
+	}
+}
+
+func TestLoadConfigFileMissingReturnsBase(t *testing.T) {
+	got := LoadFile(filepath.Join(t.TempDir(), "missing.conf"), Default)
+	if got != Default {
+		t.Fatalf("missing file should yield the base config, got %+v", got)
+	}
+}
+
+func TestLoadConfigFileIgnoresUnknownProvider(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.conf")
+	if err := os.WriteFile(path, []byte("DOH_PROVIDER=evil.example\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadFile(path, Default); got.DohProvider != "cloudflare" {
+		t.Fatalf("unknown provider was loaded: %q", got.DohProvider)
+	}
+}
+
+// Run under -race (CI does): readers and writers must not race.
+func TestConfigConcurrentAccess(t *testing.T) {
+	original := *Snapshot()
+	defer Set(original)
+
+	var wg sync.WaitGroup
+	for i := range 4 {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for range 1000 {
+				c := *Snapshot()
+				c.TargetTTL = uint8(60 + i)
+				c.DohProvider = "quad9"
+				Set(c)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for range 1000 {
+				c := Snapshot()
+				_ = c.TargetTTL
+				_ = c.DohProvider
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+func TestSplitModeParsingAndUpdates(t *testing.T) {
+	if got := Parse(Default, strings.NewReader("SPLIT_MODE=FIXED\n")); got.SplitMode != SplitModeFixed {
+		t.Fatalf("SPLIT_MODE=FIXED -> %q", got.SplitMode)
+	}
+	if got := Parse(Default, strings.NewReader("SPLIT_MODE=sideways\n")); got.SplitMode != SplitModeAuto {
+		t.Fatalf("invalid SPLIT_MODE must keep the default, got %q", got.SplitMode)
+	}
+	if _, err := ApplyUpdate(Default, map[string]any{"SPLIT_MODE": "sideways"}); err == nil {
+		t.Fatal("invalid SPLIT_MODE must be rejected by the API")
+	}
+	next, err := ApplyUpdate(Default, map[string]any{"SPLIT_MODE": "fixed"})
+	if err != nil || next.SplitMode != SplitModeFixed {
+		t.Fatalf("SPLIT_MODE update: %+v, %v", next, err)
+	}
+}
+
+func TestBlockQUICSetting(t *testing.T) {
+	if Default.BlockQUIC {
+		t.Fatal("BLOCK_QUIC defaults to off")
+	}
+	if got := Parse(Default, strings.NewReader("BLOCK_QUIC=1\n")); !got.BlockQUIC {
+		t.Fatal("BLOCK_QUIC=1 must enable it")
+	}
+	next, err := ApplyUpdate(Default, map[string]any{"BLOCK_QUIC": "1"})
+	if err != nil || !next.BlockQUIC {
+		t.Fatalf("API update: %+v, %v", next, err)
+	}
+	path := filepath.Join(t.TempDir(), "config.conf")
+	if err := SaveFile(path, next); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadFile(path, Default); !got.BlockQUIC {
+		t.Fatal("BLOCK_QUIC must round-trip through config.conf")
+	}
+}
+
+func TestTTLEngineSetting(t *testing.T) {
+	if Default.TtlEngine != TTLEngineNFQueue {
+		t.Fatalf("TTL_ENGINE defaults to %q, want nfqueue until proven on devices", Default.TtlEngine)
+	}
+	for in, want := range map[string]string{"ebpf": "ebpf", " eBPF ": "ebpf", "NFQUEUE": "nfqueue", "auto": "nfqueue", "": "nfqueue"} {
+		if got := Parse(Default, strings.NewReader("TTL_ENGINE="+in+"\n")).TtlEngine; got != want {
+			t.Errorf("TTL_ENGINE=%q -> %q, want %q", in, got, want)
+		}
+	}
+	next, err := ApplyUpdate(Default, map[string]any{"TTL_ENGINE": "ebpf"})
+	if err != nil || next.TtlEngine != TTLEngineEBPF {
+		t.Fatalf("API update: %+v, %v", next, err)
+	}
+	if _, err := ApplyUpdate(Default, map[string]any{"TTL_ENGINE": "kernel"}); err == nil {
+		t.Fatal("unknown TTL_ENGINE must be rejected")
+	}
+	path := filepath.Join(t.TempDir(), "config.conf")
+	if err := SaveFile(path, next); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadFile(path, Default); got.TtlEngine != TTLEngineEBPF {
+		t.Fatal("TTL_ENGINE must round-trip through config.conf")
+	}
+}
+
+func TestApplyConfigUpdate(t *testing.T) {
+	base := Config{TargetTTL: 64, SplitPos: 2, DohProvider: "cloudflare"}
+
+	got, err := ApplyUpdate(base, map[string]any{
+		"TARGET_TTL": float64(65), "TCP_SPLIT": "1", "DOH_PROVIDER": "Quad9",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got.TargetTTL != 65 || !got.TcpSplit || got.DohProvider != "quad9" {
+		t.Fatalf("update not applied: %+v", got)
+	}
+	if base.TargetTTL != 64 || base.DohProvider != "cloudflare" {
+		t.Fatal("applyConfigUpdate must not mutate its input")
+	}
+
+	for _, bad := range []string{"cloudflare\nQUEUE_NUM=1", "evil.example", ""} {
+		if _, err := ApplyUpdate(base, map[string]any{"DOH_PROVIDER": bad}); err == nil {
+			t.Fatalf("DOH_PROVIDER %q must be rejected", bad)
+		}
+	}
+}
+
+func TestLookupDoHProvider(t *testing.T) {
+	for _, name := range []string{"cloudflare", "quad9", "google", "adguard", "Cloudflare"} {
+		p, ok := LookupDoHProvider(name)
+		if !ok {
+			t.Fatalf("provider %q should be known", name)
+		}
+		if !strings.HasPrefix(p.URL, "https://"+p.Host+"/") {
+			t.Fatalf("provider %q url %q must use its TLS hostname %q", name, p.URL, p.Host)
+		}
+	}
+	for _, name := range []string{"", "evil.example", "cloudflare\nQUEUE_NUM=1"} {
+		if _, ok := LookupDoHProvider(name); ok {
+			t.Fatalf("provider %q must be rejected", name)
+		}
+	}
+}

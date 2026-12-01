@@ -1,0 +1,222 @@
+//go:build linux
+
+// Package config holds the module's settings: config.conf, validation and the
+// live snapshot.
+package config
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+
+	"github.com/maozdemir/GKI-Tether-Shield/internal/logging"
+	"github.com/maozdemir/GKI-Tether-Shield/internal/module"
+)
+
+// Ports the daemon serves on (loopback API, redirected DNS).
+const (
+	WebPort = 64640
+	DNSPort = 53545
+)
+
+// NumQueues must match the --queue-balance range in service.sh. Each queue
+// gets its own netlink socket and goroutine, so packet processing scales
+// across CPU cores; flow hashing keeps a flow on one queue, preserving order.
+const NumQueues = 4
+
+// TTL engines: the eBPF engine rewrites TTL / hop limit in the kernel (tc
+// egress); NFQUEUE copies each packet to this daemon. eBPF falls back to
+// NFQUEUE whenever it can't load or attach.
+const (
+	TTLEngineNFQueue = "nfqueue"
+	TTLEngineEBPF    = "ebpf"
+)
+
+// ParseTTLEngine accepts nfqueue or ebpf (case-insensitive).
+func ParseTTLEngine(v string) (string, bool) {
+	switch e := strings.ToLower(strings.TrimSpace(v)); e {
+	case TTLEngineNFQueue, TTLEngineEBPF:
+		return e, true
+	}
+	return "", false
+}
+
+// Where to split the first data segment of a web connection so that SNI-
+// or Host-based DPI never sees the full server name in one packet.
+const (
+	SplitModeAuto  = "auto"  // inside the TLS SNI / HTTP Host name; fixed position if not found
+	SplitModeFixed = "fixed" // always at SPLIT_POS bytes
+)
+
+// Config is the content of config.conf.
+type Config struct {
+	QueueNum          uint16 `json:"QUEUE_NUM"`
+	TargetTTL         uint8  `json:"TARGET_TTL"`
+	TtlEngine         string `json:"TTL_ENGINE"`
+	TcpSplit          bool   `json:"TCP_SPLIT"`
+	SplitPos          int    `json:"SPLIT_POS"`
+	SplitMode         string `json:"SPLIT_MODE"`
+	BlockQUIC         bool   `json:"BLOCK_QUIC"`
+	BufferbloatQoS    bool   `json:"BUFFERBLOAT_QOS"`
+	QosAutorate       bool   `json:"QOS_AUTORATE"`
+	WifiPowerSaveLock bool   `json:"WIFI_POWER_SAVE_LOCK"`
+	TcpLowLatency     bool   `json:"TCP_LOW_LATENCY"`
+	DohEnabled        bool   `json:"DOH_ENABLED"`
+	DohProvider       string `json:"DOH_PROVIDER"`
+}
+
+// Default is what a missing or invalid setting falls back to.
+var Default = Config{
+	QueueNum:          6464,
+	TargetTTL:         64,
+	TtlEngine:         TTLEngineNFQueue,
+	TcpSplit:          true,
+	SplitPos:          2,
+	SplitMode:         SplitModeAuto,
+	BlockQUIC:         false,
+	BufferbloatQoS:    true,
+	QosAutorate:       true,
+	WifiPowerSaveLock: true,
+	TcpLowLatency:     true,
+	DohEnabled:        true,
+	DohProvider:       "cloudflare",
+}
+
+// The active config is an immutable snapshot: readers (packet workers, DNS,
+// web UI) take one consistent snapshot per use, writers publish a new one.
+var currentCfg atomic.Pointer[Config]
+
+// WriteMu serializes read-modify-write updates (web API, SIGHUP reload)
+// so concurrent writers cannot lose each other's changes.
+var WriteMu sync.Mutex
+
+func init() {
+	Set(Default)
+}
+
+// Snapshot returns the active config. Callers must not modify it.
+func Snapshot() *Config {
+	return currentCfg.Load()
+}
+
+// Set publishes a new active config.
+func Set(c Config) {
+	currentCfg.Store(&c)
+}
+
+func parseBool(v string) bool {
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
+// Parse returns base with the valid KEY=VALUE lines from r applied.
+// Invalid or out-of-range values keep the base value.
+func Parse(base Config, r io.Reader) Config {
+	c := base
+	scanner := bufio.NewScanner(r)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		applyConfigValue(&c, strings.TrimSpace(k), strings.TrimSpace(v))
+	}
+	return c
+}
+
+func applyConfigValue(c *Config, k, v string) {
+	switch k {
+	case "TARGET_TTL":
+		if val, err := strconv.Atoi(v); err == nil && val > 0 && val <= 255 {
+			c.TargetTTL = uint8(val)
+		}
+	case "TTL_ENGINE":
+		if e, ok := ParseTTLEngine(v); ok {
+			c.TtlEngine = e
+		}
+	case "TCP_SPLIT":
+		c.TcpSplit = parseBool(v)
+	case "BLOCK_QUIC":
+		c.BlockQUIC = parseBool(v)
+	case "SPLIT_MODE":
+		if mode, ok := ParseSplitMode(v); ok {
+			c.SplitMode = mode
+		}
+	case "SPLIT_POS":
+		if val, err := strconv.Atoi(v); err == nil && val > 0 && val < 100 {
+			c.SplitPos = val
+		}
+	case "BUFFERBLOAT_QOS":
+		c.BufferbloatQoS = parseBool(v)
+	case "QOS_AUTORATE":
+		c.QosAutorate = parseBool(v)
+	case "WIFI_POWER_SAVE_LOCK":
+		c.WifiPowerSaveLock = parseBool(v)
+	case "TCP_LOW_LATENCY":
+		c.TcpLowLatency = parseBool(v)
+	case "DOH_ENABLED":
+		c.DohEnabled = parseBool(v)
+	case "DOH_PROVIDER":
+		if _, ok := LookupDoHProvider(v); ok {
+			c.DohProvider = strings.ToLower(v)
+		}
+	case "QUEUE_NUM":
+		if val, err := strconv.Atoi(v); err == nil && val > 0 && val <= 65535-NumQueues {
+			c.QueueNum = uint16(val)
+		}
+	}
+}
+
+// ParseSplitMode accepts "auto" or "fixed" (case-insensitive).
+func ParseSplitMode(v string) (string, bool) {
+	switch mode := strings.ToLower(strings.TrimSpace(v)); mode {
+	case SplitModeAuto, SplitModeFixed:
+		return mode, true
+	}
+	return "", false
+}
+
+// LoadFile returns base overlaid with the file's settings; a missing
+// or unreadable file yields base unchanged.
+func LoadFile(path string, base Config) Config {
+	f, err := os.Open(path)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			logging.Logf("read config %s: %v", path, err)
+		}
+		return base
+	}
+	defer f.Close()
+	return Parse(base, f)
+}
+
+// SaveFile writes the config atomically (temp file + rename) so a
+// crash mid-write never leaves an empty or truncated config behind.
+func SaveFile(path string, c Config) error {
+	content := fmt.Sprintf(`# GKI Hotspot Shield Configuration
+TARGET_TTL=%d
+TTL_ENGINE=%s
+TCP_SPLIT=%t
+SPLIT_POS=%d
+SPLIT_MODE=%s
+BLOCK_QUIC=%t
+BUFFERBLOAT_QOS=%t
+QOS_AUTORATE=%t
+WIFI_POWER_SAVE_LOCK=%t
+TCP_LOW_LATENCY=%t
+DOH_ENABLED=%t
+DOH_PROVIDER=%s
+QUEUE_NUM=%d
+`, c.TargetTTL, c.TtlEngine, c.TcpSplit, c.SplitPos, c.SplitMode, c.BlockQUIC, c.BufferbloatQoS, c.QosAutorate, c.WifiPowerSaveLock, c.TcpLowLatency, c.DohEnabled, c.DohProvider, c.QueueNum)
+
+	return module.WriteFileAtomic(path, []byte(content), 0o644)
+}

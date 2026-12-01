@@ -25,7 +25,7 @@ conf_value() {
 }
 
 # read_net_settings: sets TTL and QUEUE/QUEUE_END from config.conf, using the
-# same validation as the daemon (config.go) so rules and daemon agree.
+# same validation as the daemon (internal/config) so rules and daemon agree.
 read_net_settings() {
     conf_value TARGET_TTL 64
     case "$CONF_VALUE" in ''|*[!0-9]*) TTL=64 ;; *) TTL=$CONF_VALUE ;; esac
@@ -33,7 +33,7 @@ read_net_settings() {
 
     conf_value QUEUE_NUM 6464
     case "$CONF_VALUE" in ''|*[!0-9]*) QUEUE=6464 ;; *) QUEUE=$CONF_VALUE ;; esac
-    # 4 queues (NUM_QUEUES in nfqueue.go) must fit below 65536.
+    # 4 queues (NumQueues in internal/config) must fit below 65536.
     { [ "$QUEUE" -ge 1 ] && [ "$QUEUE" -le 65531 ]; } || QUEUE=6464
     QUEUE_END=$((QUEUE + 3))
 }
@@ -183,7 +183,7 @@ CHAIN=tshield_out       # the actual queueing rules
 # 2) Intercept packets whose TTL is not TARGET_TTL, for normalization
 # 3) Completely bypass BitTorrent, gaming UDP, and bulk file downloads
 # Packets are spread over 4 queues (QUEUE_NUM..+3, one daemon worker per
-# queue, NUM_QUEUES in nfqueue.go) by flow hash, preserving per-flow order.
+# queue, NumQueues in internal/config) by flow hash, preserving per-flow order.
 # Falls back to a single queue if --queue-balance is unsupported.
 setup_queue_rules() {
     QUEUE_TARGET="--queue-balance $QUEUE:$QUEUE_END --queue-bypass"
@@ -427,7 +427,7 @@ CONF_STAMP="$MODDIR/.config_applied"
         scan_ifaces
         MOBILE_IFACES=""
         [ "$qos" = 1 ] && find_mobile_default
-        # The link the daemon shapes (QOS_AUTORATE, sqm_engine.go): its
+        # The link the daemon shapes (QOS_AUTORATE, internal/sqm): its
         # qdiscs are the daemon's, so this loop never touches them.
         SQM_IFACE=""
         [ -f "$MODDIR/sqm_iface" ] && read -r SQM_IFACE < "$MODDIR/sqm_iface"

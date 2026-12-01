@@ -8,6 +8,16 @@ import (
 	"os/signal"
 	"strconv"
 	"syscall"
+
+	"github.com/maozdemir/GKI-Tether-Shield/internal/cli"
+	"github.com/maozdemir/GKI-Tether-Shield/internal/config"
+	"github.com/maozdemir/GKI-Tether-Shield/internal/dnsproxy"
+	"github.com/maozdemir/GKI-Tether-Shield/internal/logging"
+	"github.com/maozdemir/GKI-Tether-Shield/internal/module"
+	"github.com/maozdemir/GKI-Tether-Shield/internal/nfqueue"
+	"github.com/maozdemir/GKI-Tether-Shield/internal/sqm"
+	"github.com/maozdemir/GKI-Tether-Shield/internal/ttlengine"
+	"github.com/maozdemir/GKI-Tether-Shield/internal/web"
 )
 
 //go:embed index.html
@@ -29,80 +39,38 @@ func versionCode() int {
 	return code
 }
 
-const (
-	NETLINK_NETFILTER = 12
-	NFNL_SUBSYS_QUEUE = 3
-
-	NFQNL_MSG_PACKET  = 0
-	NFQNL_MSG_VERDICT = 1
-	NFQNL_MSG_CONFIG  = 2
-
-	NFQA_PACKET_HDR  = 1
-	NFQA_VERDICT_HDR = 2
-	NFQA_PAYLOAD     = 10
-
-	NFQNL_CFG_CMD_BIND   = 1
-	NFQNL_CFG_CMD_UNBIND = 2
-	NFQNL_COPY_PACKET    = 2
-
-	NF_ACCEPT = 1
-	NF_DROP   = 0
-
-	NLM_F_REQUEST = 1
-
-	SOL_NETLINK        = 270
-	NETLINK_NO_ENOBUFS = 5
-
-	DEFAULT_MODULE_DIR = "/data/adb/modules/gki_hotspot_shield"
-	WEB_PORT           = 64640
-	DNS_PORT           = 53545
-)
-
-var (
-	totalPackets uint64
-	ttlModified  uint64
-	tcpSplitPkts uint64
-	ipv4Packets  uint64
-	ipv6Packets  uint64
-	dohQueries   uint64
-	dnsCacheHits uint64
-	// Unencrypted DNS: DoH was enabled but failed (fallback) / DoH is off.
-	dnsFallbackQueries uint64
-	dnsPlainQueries    uint64
-)
-
 func main() {
-	if code, handled := runCLI(os.Args[1:], localAPIBase(), os.Stdout, os.Stderr); handled {
+	if code, handled := cli.Run(os.Args[1:], cli.LocalAPIBase(), os.Stdout, os.Stderr); handled {
 		os.Exit(code)
 	}
 
 	_ = syscall.Setpriority(syscall.PRIO_PROCESS, 0, -20)
 
-	initLogging()
-	configureAndroidCertDirs()
-	setCfg(loadConfigFile(getConfigPath(), defaultConfig))
-	startCfg := cfgSnapshot()
+	logging.Init()
+	dnsproxy.ConfigureAndroidCertDirs()
+	config.Set(config.LoadFile(module.ConfigPath(), config.Default))
+	startCfg := config.Snapshot()
 
 	// Start embedded DoH DNS Interceptor
-	startDNSServer()
+	dnsproxy.Start()
 
 	// Start embedded HTTP WebUI Config Server
-	startHTTPServer()
+	web.Start(web.Info{Page: webUIHTML, Version: moduleVersion, VersionCode: versionCode()})
 
-	logf("Starting %s (WebUI: %d, DoH DNS: %d, Target TTL: %d, TCP Split: %v)",
-		moduleVersion, WEB_PORT, DNS_PORT, startCfg.TargetTTL, startCfg.TcpSplit)
+	logging.Logf("Starting %s (WebUI: %d, DoH DNS: %d, Target TTL: %d, TCP Split: %v)",
+		moduleVersion, config.WebPort, config.DNSPort, startCfg.TargetTTL, startCfg.TcpSplit)
 
-	raw := openRawSockets()
-	defer raw.close()
+	raw := nfqueue.OpenRawSockets()
+	defer raw.Close()
 
-	queues, err := openQueues(startCfg.QueueNum, NUM_QUEUES)
+	queues, err := nfqueue.OpenQueues(startCfg.QueueNum, config.NumQueues)
 	if err != nil {
-		logf("NFQUEUE setup failed: %v", err)
+		logging.Logf("NFQUEUE setup failed: %v", err)
 		os.Exit(1)
 	}
-	logf("NFQUEUE initialized on queues %d-%d", startCfg.QueueNum, startCfg.QueueNum+NUM_QUEUES-1)
-	ttlEngineMgr.start(*startCfg)
-	sqmMgr.start(*startCfg)
+	logging.Logf("NFQUEUE initialized on queues %d-%d", startCfg.QueueNum, startCfg.QueueNum+config.NumQueues-1)
+	ttlengine.Default.Start(*startCfg)
+	sqm.Default.Start(*startCfg)
 
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
@@ -113,39 +81,33 @@ func main() {
 				reloadConfig()
 				continue
 			}
-			sqmMgr.shutdown()
-			ttlEngineMgr.shutdown()
-			closeQueues(queues)
+			sqm.Default.Shutdown()
+			ttlengine.Default.Shutdown()
+			nfqueue.CloseQueues(queues)
 			os.Exit(0)
 		}
 	}()
 
 	errs := make(chan error, len(queues))
 	for _, q := range queues {
-		go func(q *queueWorker) { errs <- q.run(raw) }(q)
+		go func(q *nfqueue.Worker) { errs <- q.Run(raw) }(q)
 	}
 	// Any queue dying means its share of traffic bypasses TTL fixing, so exit
 	// and let the service.sh watchdog restart the daemon with all queues bound.
-	logf("exiting: %v", <-errs)
-	closeQueues(queues)
+	logging.Logf("exiting: %v", <-errs)
+	nfqueue.CloseQueues(queues)
 	os.Exit(1)
 }
 
-func openQueues(first uint16, count int) ([]*queueWorker, error) {
-	queues := make([]*queueWorker, 0, count)
-	for i := 0; i < count; i++ {
-		q, err := openQueue(first + uint16(i))
-		if err != nil {
-			closeQueues(queues)
-			return nil, err
-		}
-		queues = append(queues, q)
-	}
-	return queues, nil
-}
-
-func closeQueues(queues []*queueWorker) {
-	for _, q := range queues {
-		q.close()
-	}
+// reloadConfig re-reads config.conf (on SIGHUP, e.g. after a manual edit).
+// QueueNum cannot change while queues are bound, so the running value stays.
+func reloadConfig() {
+	config.WriteMu.Lock()
+	defer config.WriteMu.Unlock()
+	running := config.Snapshot().QueueNum
+	next := config.LoadFile(module.ConfigPath(), config.Default)
+	next.QueueNum = running
+	config.Set(next)
+	ttlengine.Default.Apply(next)
+	sqm.Default.Apply(next)
 }

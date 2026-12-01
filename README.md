@@ -337,7 +337,7 @@ All Generic Kernel Image (GKI) kernels (5.4, 5.10, 5.15, 6.1, 6.6, 6.12+) runnin
 ### Requirements
 - Go 1.26+ (`go.mod` pins the toolchain; `GOTOOLCHAIN=auto` fetches it)
 - `zip` and a POSIX shell (Linux / macOS / WSL / Git Bash)
-- Only to change `bpf/ttl.c`: clang/LLVM and libbpf headers (`apt install clang llvm libbpf-dev`), then `go generate ./...` and commit the regenerated `ttl_bpfel.go` / `ttl_bpfel.o` (normal builds use the committed object and need no clang)
+- Only to change `internal/ttlengine/bpf/ttl.c`: clang/LLVM and libbpf headers (`apt install clang llvm libbpf-dev`), then `go generate ./...` and commit the regenerated `ttl_bpfel.go` / `ttl_bpfel.o` in `internal/ttlengine` (normal builds use the committed object and need no clang)
 - For the companion app: JDK 17 and the Android SDK (`ANDROID_HOME`) with `platforms;android-35` and `build-tools;35.0.0`
 
 ### Compiling Daemon
@@ -348,7 +348,7 @@ sh scripts/build-apk.sh   # ./HotspotShieldManager.apk from app/ (throwaway key 
 
 ### Testing
 ```bash
-go vet . && go test -race ./...   # Linux (or WSL) only: the daemon uses Linux syscalls
+go vet ./... && go test -race ./...   # Linux (or WSL) only: the daemon uses Linux syscalls
 sudo go test -race ./...          # also runs the eBPF tests: in-kernel BPF_PROG_TEST_RUN and
                                   # real tc attachment in a throwaway network namespace
 ```

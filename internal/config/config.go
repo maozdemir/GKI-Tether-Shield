@@ -30,6 +30,10 @@ const (
 // across CPU cores; flow hashing keeps a flow on one queue, preserving order.
 const NumQueues = 4
 
+// maxFakeTTL bounds FAKE_TTL: a decoy must die in the carrier's network, so
+// a larger value would only let it reach the server.
+const maxFakeTTL = 32
+
 // TTL engines: the eBPF engine rewrites TTL / hop limit in the kernel (tc
 // egress); NFQUEUE copies each packet to this daemon. eBPF falls back to
 // NFQUEUE whenever it can't load or attach.
@@ -63,6 +67,8 @@ type Config struct {
 	SplitPos          int    `json:"SPLIT_POS"`
 	SplitMode         string `json:"SPLIT_MODE"`
 	BlockQUIC         bool   `json:"BLOCK_QUIC"`
+	FakePacket        bool   `json:"FAKE_PACKET"`
+	FakeTTL           uint8  `json:"FAKE_TTL"`
 	BufferbloatQoS    bool   `json:"BUFFERBLOAT_QOS"`
 	WifiPowerSaveLock bool   `json:"WIFI_POWER_SAVE_LOCK"`
 	TcpLowLatency     bool   `json:"TCP_LOW_LATENCY"`
@@ -79,6 +85,8 @@ var Default = Config{
 	SplitPos:          2,
 	SplitMode:         SplitModeAuto,
 	BlockQUIC:         false,
+	FakePacket:        false,
+	FakeTTL:           2,
 	BufferbloatQoS:    true,
 	WifiPowerSaveLock: true,
 	TcpLowLatency:     true,
@@ -145,6 +153,12 @@ func applyConfigValue(c *Config, k, v string) {
 		c.TcpSplit = parseBool(v)
 	case "BLOCK_QUIC":
 		c.BlockQUIC = parseBool(v)
+	case "FAKE_PACKET":
+		c.FakePacket = parseBool(v)
+	case "FAKE_TTL":
+		if val, err := strconv.Atoi(v); err == nil && val > 0 && val <= maxFakeTTL {
+			c.FakeTTL = uint8(val)
+		}
 	case "SPLIT_MODE":
 		if mode, ok := ParseSplitMode(v); ok {
 			c.SplitMode = mode
@@ -205,13 +219,22 @@ TCP_SPLIT=%t
 SPLIT_POS=%d
 SPLIT_MODE=%s
 BLOCK_QUIC=%t
+FAKE_PACKET=%t
+FAKE_TTL=%d
 BUFFERBLOAT_QOS=%t
 WIFI_POWER_SAVE_LOCK=%t
 TCP_LOW_LATENCY=%t
 DOH_ENABLED=%t
 DOH_PROVIDER=%s
 QUEUE_NUM=%d
-`, c.TargetTTL, c.TtlEngine, c.TcpSplit, c.SplitPos, c.SplitMode, c.BlockQUIC, c.BufferbloatQoS, c.WifiPowerSaveLock, c.TcpLowLatency, c.DohEnabled, c.DohProvider, c.QueueNum)
+`, c.TargetTTL, c.TtlEngine, c.TcpSplit, c.SplitPos, c.SplitMode, c.BlockQUIC, c.FakePacket, c.FakeTTL, c.BufferbloatQoS, c.WifiPowerSaveLock, c.TcpLowLatency, c.DohEnabled, c.DohProvider, c.QueueNum)
 
 	return module.WriteFileAtomic(path, []byte(content), 0o644)
+}
+
+// FakeActive reports whether decoy packets are sent. A decoy TTL equal to the
+// target TTL would exempt every rewritten packet from the queue rules and
+// the eBPF program, so that combination counts as off.
+func (c Config) FakeActive() bool {
+	return c.FakePacket && c.FakeTTL != c.TargetTTL
 }

@@ -3,6 +3,7 @@
 package ttlengine
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
@@ -68,7 +69,7 @@ func (m *Engine) Apply(c config.Config) {
 		return
 	}
 	if m.progs != nil {
-		if err := m.progs.setTarget(c.TargetTTL); err != nil {
+		if err := m.progs.configure(c); err != nil {
 			logging.Logf("eBPF: %v", err)
 		}
 	}
@@ -84,7 +85,7 @@ func (m *Engine) Apply(c config.Config) {
 	}
 	m.cancelDetach()
 	if m.progs == nil {
-		if err := m.startEBPF(c.TargetTTL); err != nil {
+		if err := m.startEBPF(c); err != nil {
 			m.lastErr = err.Error()
 			logging.Logf("eBPF TTL engine unavailable, using NFQUEUE: %v", err)
 			m.setActive(config.TTLEngineNFQueue)
@@ -96,9 +97,14 @@ func (m *Engine) Apply(c config.Config) {
 	m.setActive(config.TTLEngineEBPF)
 }
 
-func (m *Engine) startEBPF(target uint8) error {
-	progs, err := loadTTLPrograms(target)
+func (m *Engine) startEBPF(c config.Config) error {
+	progs, err := loadTTLPrograms(c.TargetTTL)
 	if err != nil {
+		return err
+	}
+	// Before attaching, so no decoy is ever rewritten.
+	if err := progs.configure(c); err != nil {
+		progs.Close()
 		return err
 	}
 	att := newTCAttacher(progs, m.net)
@@ -187,4 +193,13 @@ func (c Counters) add(o Counters) Counters {
 		IPv4Rewritten: c.IPv4Rewritten + o.IPv4Rewritten,
 		IPv6Rewritten: c.IPv6Rewritten + o.IPv6Rewritten,
 	}
+}
+
+// configure writes c's TTL settings into the programs' maps.
+func (p *ttlProgSet) configure(c config.Config) error {
+	fake := uint8(0)
+	if c.FakeActive() {
+		fake = c.FakeTTL
+	}
+	return errors.Join(p.setTarget(c.TargetTTL), p.setFake(fake))
 }

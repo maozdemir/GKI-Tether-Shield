@@ -12,6 +12,7 @@ var (
 	TotalPackets uint64
 	TTLModified  uint64
 	TCPSplitPkts uint64
+	FakePackets  uint64
 	IPv4Packets  uint64
 	IPv6Packets  uint64
 	DoHQueries   uint64

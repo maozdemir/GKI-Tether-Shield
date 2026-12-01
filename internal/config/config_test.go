@@ -189,3 +189,41 @@ func TestLookupDoHProvider(t *testing.T) {
 		}
 	}
 }
+
+func TestFakePacketSettings(t *testing.T) {
+	if Default.FakePacket || Default.FakeTTL != 2 {
+		t.Fatalf("fake packets default to off with TTL 2, got %v / %d", Default.FakePacket, Default.FakeTTL)
+	}
+	got := Parse(Default, strings.NewReader("FAKE_PACKET=1\nFAKE_TTL=5\n"))
+	if !got.FakePacket || got.FakeTTL != 5 || !got.FakeActive() {
+		t.Fatalf("parsed %v / %d", got.FakePacket, got.FakeTTL)
+	}
+	for _, bad := range []string{"0", "33", "-1", "two"} {
+		if got := Parse(Default, strings.NewReader("FAKE_TTL="+bad+"\n")); got.FakeTTL != 2 {
+			t.Errorf("FAKE_TTL=%q -> %d, want the default", bad, got.FakeTTL)
+		}
+	}
+	next, err := ApplyUpdate(Default, map[string]any{"FAKE_PACKET": "1", "FAKE_TTL": float64(4)})
+	if err != nil || !next.FakePacket || next.FakeTTL != 4 {
+		t.Fatalf("API update: %+v, %v", next, err)
+	}
+	if ignored, _ := ApplyUpdate(next, map[string]any{"FAKE_TTL": float64(64)}); ignored.FakeTTL != 4 {
+		t.Fatalf("out-of-range FAKE_TTL applied: %d", ignored.FakeTTL)
+	}
+	path := filepath.Join(t.TempDir(), "config.conf")
+	if err := SaveFile(path, next); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadFile(path, Default); !got.FakePacket || got.FakeTTL != 4 {
+		t.Fatalf("round trip through config.conf: %v / %d", got.FakePacket, got.FakeTTL)
+	}
+}
+
+// A decoy TTL equal to the target TTL would exempt all rewritten traffic.
+func TestFakeInactiveWhenItsTTLIsTheTargetTTL(t *testing.T) {
+	c := Default
+	c.FakePacket, c.FakeTTL, c.TargetTTL = true, 10, 10
+	if c.FakeActive() {
+		t.Fatal("fake packets must stay off when FAKE_TTL equals TARGET_TTL")
+	}
+}

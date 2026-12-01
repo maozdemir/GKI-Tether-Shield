@@ -185,6 +185,13 @@ func isWebSplitCandidate(payload []byte) bool {
 	return ok
 }
 
+// sealTCP fixes up the IP header of seg and computes its TCP checksum.
+func sealTCP(seg []byte, ipHdr int, finish func(seg []byte) (src, dst []byte)) {
+	src, dst := finish(seg)
+	seg[ipHdr+16], seg[ipHdr+17] = 0, 0
+	binary.BigEndian.PutUint16(seg[ipHdr+16:ipHdr+18], tcpChecksum(src, dst, seg[ipHdr:]))
+}
+
 // splitTCP builds the two segments of packet, split pos bytes into its TCP
 // payload. ipHdr is the IP header length; finish fixes up the IP header
 // (length, TTL / hop limit, checksum) of a segment and returns the
@@ -203,9 +210,7 @@ func splitTCP(packet []byte, ipHdr, tcphl, pos int,
 		copy(seg, packet[:headerLen])
 		copy(seg[headerLen:], packet[headerLen+from:headerLen+to])
 		binary.BigEndian.PutUint32(seg[ipHdr+4:ipHdr+8], seq)
-		src, dst := finish(seg)
-		seg[ipHdr+16], seg[ipHdr+17] = 0, 0
-		binary.BigEndian.PutUint16(seg[ipHdr+16:ipHdr+18], tcpChecksum(src, dst, seg[ipHdr:]))
+		sealTCP(seg, ipHdr, finish)
 		return seg
 	}
 	return build(0, pos, origSeq), build(pos, dataLen, origSeq+uint32(pos)), true
@@ -216,13 +221,27 @@ func buildSplitIPv4TCP(packet []byte, pos int, ttl uint8) (seg1, seg2 []byte, ok
 	if !ok {
 		return nil, nil, false
 	}
-	return splitTCP(packet, ihl, tcphl, pos, func(seg []byte) ([]byte, []byte) {
+	return splitTCP(packet, ihl, tcphl, pos, finishIPv4(ihl, ttl))
+}
+
+// finishIPv4 returns the IP header fix-up for a packet built from another.
+func finishIPv4(ihl int, ttl uint8) func(seg []byte) (src, dst []byte) {
+	return func(seg []byte) ([]byte, []byte) {
 		binary.BigEndian.PutUint16(seg[2:4], uint16(len(seg)))
 		seg[8] = ttl
 		seg[10], seg[11] = 0, 0
 		binary.BigEndian.PutUint16(seg[10:12], calcChecksum(seg[:ihl]))
 		return seg[12:16], seg[16:20]
-	})
+	}
+}
+
+// finishIPv6 is finishIPv4 for IPv6, which has no header checksum.
+func finishIPv6(hopLimit uint8) func(seg []byte) (src, dst []byte) {
+	return func(seg []byte) ([]byte, []byte) {
+		binary.BigEndian.PutUint16(seg[4:6], uint16(len(seg)-ipv6HeaderLen))
+		seg[7] = hopLimit
+		return seg[8:24], seg[24:40]
+	}
 }
 
 func buildSplitIPv6TCP(packet []byte, pos int, hopLimit uint8) (seg1, seg2 []byte, ok bool) {
@@ -230,11 +249,7 @@ func buildSplitIPv6TCP(packet []byte, pos int, hopLimit uint8) (seg1, seg2 []byt
 	if !ok {
 		return nil, nil, false
 	}
-	return splitTCP(packet, ipv6HeaderLen, tcphl, pos, func(seg []byte) ([]byte, []byte) {
-		binary.BigEndian.PutUint16(seg[4:6], uint16(len(seg)-ipv6HeaderLen))
-		seg[7] = hopLimit
-		return seg[8:24], seg[24:40]
-	})
+	return splitTCP(packet, ipv6HeaderLen, tcphl, pos, finishIPv6(hopLimit))
 }
 
 // processPacket decides the verdict for one queued packet and, for web
@@ -252,6 +267,12 @@ func processPacket(payload []byte, raw rawSender, c *config.Config) (verdict uin
 }
 
 func processIPv4(payload []byte, raw rawSender, c *config.Config) (uint32, []byte) {
+	if isQueuedFake(c, payload[9], payload[8]) {
+		return NF_ACCEPT, nil
+	}
+	if c.FakeActive() {
+		sendFakeIPv4(payload, raw, c)
+	}
 	if c.TcpSplit && trySplitIPv4(payload, raw, c) {
 		return NF_DROP, nil
 	}
@@ -267,6 +288,12 @@ func processIPv4(payload []byte, raw rawSender, c *config.Config) (uint32, []byt
 }
 
 func processIPv6(payload []byte, raw rawSender, c *config.Config) (uint32, []byte) {
+	if isQueuedFake(c, payload[6], payload[7]) {
+		return NF_ACCEPT, nil
+	}
+	if c.FakeActive() {
+		sendFakeIPv6(payload, raw, c)
+	}
 	if c.TcpSplit && trySplitIPv6(payload, raw, c) {
 		return NF_DROP, nil
 	}

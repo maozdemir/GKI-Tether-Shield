@@ -4,6 +4,7 @@ package ttlengine
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"os"
 	"testing"
@@ -152,4 +153,46 @@ func TestEBPFRewritesRawIPPackets(t *testing.T) {
 	if hl := run(t, p.raw, netif.ProbeIPv6(63, src6))[7]; hl != 64 {
 		t.Fatalf("raw IPv6 hop limit = %d, want 64", hl)
 	}
+}
+
+// tcpProbe4 and tcpProbe6 are the probe packets with TCP as the protocol.
+func tcpProbe4(ttl uint8) []byte {
+	p := netif.ProbeIPv4(ttl, 5, testSrc4)
+	p[9] = 6
+	p[10], p[11] = 0, 0
+	binary.BigEndian.PutUint16(p[10:], netif.IPv4Checksum(p[:20]))
+	return p
+}
+
+func tcpProbe6(hlim uint8) []byte {
+	p := netif.ProbeIPv6(hlim, [16]byte{0x20, 0x01, 0x0d, 0xb8})
+	p[6] = 6
+	return p
+}
+
+func TestEBPFLeavesFakePacketsAlone(t *testing.T) {
+	p := loadTestPrograms(t, 64)
+	if err := p.setFake(3); err != nil {
+		t.Fatal(err)
+	}
+	fake4 := netif.EthFrame(0x0800, tcpProbe4(3))
+	if out := run(t, p.eth, fake4); !bytes.Equal(out, fake4) {
+		t.Fatalf("IPv4 fake rewritten to TTL %d", out[netif.EthHeaderLen+8])
+	}
+	fake6 := netif.EthFrame(0x86dd, tcpProbe6(3))
+	if out := run(t, p.eth, fake6); !bytes.Equal(out, fake6) {
+		t.Fatalf("IPv6 fake rewritten to hop limit %d", out[netif.EthHeaderLen+7])
+	}
+	// Only TCP at exactly that TTL is a fake: UDP (traceroute) and normal
+	// forwarded traffic are still fixed.
+	udp := run(t, p.eth, netif.EthFrame(0x0800, netif.ProbeIPv4(3, 5, testSrc4)))
+	checkIPv4(t, udp[netif.EthHeaderLen:], 64)
+	tcp := run(t, p.eth, netif.EthFrame(0x0800, tcpProbe4(63)))
+	checkIPv4(t, tcp[netif.EthHeaderLen:], 64)
+
+	if err := p.setFake(0); err != nil {
+		t.Fatal(err)
+	}
+	off := run(t, p.eth, fake4)
+	checkIPv4(t, off[netif.EthHeaderLen:], 64)
 }

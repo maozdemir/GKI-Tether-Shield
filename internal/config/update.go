@@ -22,6 +22,9 @@ func ApplyUpdate(base Config, update map[string]any) (Config, error) {
 	if f, ok := update["SPLIT_POS"].(float64); ok && f > 0 && f < 100 {
 		next.SplitPos = int(f)
 	}
+	if f, ok := update["FAKE_TTL"].(float64); ok && f >= 1 && f <= maxFakeTTL {
+		next.FakeTTL = uint8(f)
+	}
 	if v, ok := update["SPLIT_MODE"]; ok {
 		s, _ := v.(string)
 		mode, valid := ParseSplitMode(s)
@@ -33,6 +36,7 @@ func ApplyUpdate(base Config, update map[string]any) (Config, error) {
 	boolFields := map[string]*bool{
 		"TCP_SPLIT":            &next.TcpSplit,
 		"BLOCK_QUIC":           &next.BlockQUIC,
+		"FAKE_PACKET":          &next.FakePacket,
 		"BUFFERBLOAT_QOS":      &next.BufferbloatQoS,
 		"WIFI_POWER_SAVE_LOCK": &next.WifiPowerSaveLock,
 		"TCP_LOW_LATENCY":      &next.TcpLowLatency,

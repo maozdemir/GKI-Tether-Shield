@@ -9,7 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/maozdemir/GKI-Tether-Shield/internal/config"
+	"github.com/maozdemir/GKI-Tether-Shield/internal/netif"
 	"github.com/maozdemir/GKI-Tether-Shield/internal/netif/netiftest"
 )
 
@@ -93,5 +96,35 @@ func TestTTLEngineStartClearsFiltersFromEarlierDaemon(t *testing.T) {
 	m.Start(config.Config{TtlEngine: config.TTLEngineNFQueue, TargetTTL: 64})
 	if hasTTLFilter(netiftest.Netns(t), tx, nil) {
 		t.Fatal("a filter left by an earlier eBPF daemon kept running in NFQUEUE mode")
+	}
+}
+
+func TestTTLEngineFollowsFakePacketSetting(t *testing.T) {
+	netiftest.InNewNetns(t)
+	tx, rx := netiftest.AddVeth(t)
+	loadTestPrograms(t, 64) // skips when BPF is unavailable
+	useTempEngineStatus(t)
+	recv := netiftest.PacketSocket(t, rx.Attrs().Index, unix.SOCK_RAW, unix.ETH_P_ALL)
+	send := netiftest.PacketSocket(t, tx.Attrs().Index, unix.SOCK_RAW, unix.ETH_P_ALL)
+	arrivingTTL := func() uint8 {
+		p := tcpProbe4(3)
+		copy(p[len(p)-4:], netiftest.Marker)
+		if _, err := unix.Write(send, netif.EthFrame(0x0800, p)); err != nil {
+			t.Fatal(err)
+		}
+		return netiftest.ReadMatching(t, recv, netiftest.Marker)[netif.EthHeaderLen+8]
+	}
+
+	c := config.Config{TtlEngine: config.TTLEngineEBPF, TargetTTL: 64, FakePacket: true, FakeTTL: 3}
+	m := &Engine{active: config.TTLEngineNFQueue}
+	t.Cleanup(m.Shutdown)
+	m.Start(c)
+	if got := arrivingTTL(); got != 3 {
+		t.Fatalf("fake packet arrived with TTL %d, want 3", got)
+	}
+	c.FakePacket = false
+	m.Apply(c)
+	if got := arrivingTTL(); got != 64 {
+		t.Fatalf("with fake packets off TTL = %d, want 64", got)
 	}
 }

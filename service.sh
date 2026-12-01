@@ -36,6 +36,15 @@ read_net_settings() {
     # 4 queues (NumQueues in internal/config) must fit below 65536.
     { [ "$QUEUE" -ge 1 ] && [ "$QUEUE" -le 65531 ]; } || QUEUE=6464
     QUEUE_END=$((QUEUE + 3))
+
+    # FAKE_SKIP: the TTL of the daemon's decoy packets, empty when it sends
+    # none (as FakeActive in internal/config).
+    FAKE_SKIP=""
+    conf_enabled FAKE_PACKET 0 || return 0
+    conf_value FAKE_TTL 2
+    case "$CONF_VALUE" in ''|*[!0-9]*) CONF_VALUE=2 ;; esac
+    { [ "$CONF_VALUE" -ge 1 ] && [ "$CONF_VALUE" -le 32 ]; } || CONF_VALUE=2
+    [ "$CONF_VALUE" = "$TTL" ] || FAKE_SKIP=$CONF_VALUE
 }
 
 # Cellular interface names differ per SoC (Qualcomm rmnet*, MediaTek ccmni*,
@@ -232,6 +241,15 @@ setup_queue_rules() {
         for iface in $DOWNSTREAM_IFACES; do
             $ipt -t mangle -A $WAN_CHAIN -o "$iface" -j RETURN
         done
+        # Decoy packets (TCP at FAKE_SKIP) must not be queued: they would
+        # leave after the real handshake they are meant to precede.
+        if [ -n "$FAKE_SKIP" ]; then
+            if [ "$ipt" = iptables ]; then
+                $ipt -t mangle -A $WAN_CHAIN -p tcp -m ttl --ttl-eq "$FAKE_SKIP" -j RETURN
+            else
+                $ipt -t mangle -A $WAN_CHAIN -p tcp -m hl --hl-eq "$FAKE_SKIP" -j RETURN 2>/dev/null
+            fi
+        fi
         $ipt -t mangle -A $WAN_CHAIN -j $CHAIN
         $ipt -t mangle -C POSTROUTING -j $WAN_CHAIN 2>/dev/null ||
             $ipt -t mangle -A POSTROUTING -j $WAN_CHAIN
@@ -368,8 +386,9 @@ CONF_STAMP="$MODDIR/.config_applied"
             : > "$CONF_STAMP"
             old_ttl="$TTL"
             old_queue="$QUEUE"
+            old_fake="$FAKE_SKIP"
             read_net_settings
-            if [ "$TTL" != "$old_ttl" ] || [ "$QUEUE" != "$old_queue" ]; then
+            if [ "$TTL" != "$old_ttl" ] || [ "$QUEUE" != "$old_queue" ] || [ "$FAKE_SKIP" != "$old_fake" ]; then
                 apply_default_ttl
                 setup_queue_rules
             fi

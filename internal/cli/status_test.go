@@ -19,7 +19,7 @@ func TestFetchStatusPrettyPrintsLiveStats(t *testing.T) {
 	if err != nil {
 		t.Fatalf("apiRequest: %v", err)
 	}
-	for _, want := range []string{`"total_packets"`, `"doh_provider"`, "\n  "} {
+	for _, want := range []string{`"total_packets"`, `"doh_provider"`, `"fake_packets"`, `"fake_packet_enabled"`, "\n  "} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("status output missing %q:\n%s", want, out)
 		}

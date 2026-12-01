@@ -32,7 +32,7 @@ type Counters struct {
 }
 
 // ttlProgSet holds the loaded program for each link framing. Both
-// instances share one target_ttl and one counters map.
+// instances share the target_ttl, fake_ttl and counters maps.
 type ttlProgSet struct {
 	raw  *ebpf.Program // IP header at offset 0: cellular, CLAT, tun, ppp
 	eth  *ebpf.Program // IP header after the Ethernet header
@@ -68,6 +68,7 @@ func loadTTLPrograms(target uint8) (*ttlProgSet, error) {
 	}
 	opts := &ebpf.CollectionOptions{MapReplacements: map[string]*ebpf.Map{
 		"target_ttl": raw.TargetTtl,
+		"fake_ttl":   raw.FakeTtl,
 		"counters":   raw.Counters,
 	}}
 	if err := ethSpec.LoadAndAssign(&eth, opts); err != nil {
@@ -120,4 +121,13 @@ func closeIfSet(prog *ebpf.Program) error {
 		return nil
 	}
 	return prog.Close()
+}
+
+// setFake tells the programs which TTL the daemon's decoy packets carry, so
+// they are not rewritten; 0 means none are sent.
+func (p *ttlProgSet) setFake(ttl uint8) error {
+	if err := p.maps.FakeTtl.Put(uint32(0), uint32(ttl)); err != nil {
+		return fmt.Errorf("set eBPF fake TTL: %w", err)
+	}
+	return nil
 }

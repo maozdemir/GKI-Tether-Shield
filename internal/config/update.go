@@ -25,6 +25,14 @@ func ApplyUpdate(base Config, update map[string]any) (Config, error) {
 	if f, ok := update["FAKE_TTL"].(float64); ok && f >= 1 && f <= maxFakeTTL {
 		next.FakeTTL = uint8(f)
 	}
+	if v, ok := update["FAKE_SNI"]; ok {
+		s, _ := v.(string)
+		host, valid := parseHostName(s)
+		if !valid {
+			return base, fmt.Errorf("FAKE_SNI must be a host name such as www.example.com, got %q", s)
+		}
+		next.FakeSNI = host
+	}
 	if v, ok := update["SPLIT_MODE"]; ok {
 		s, _ := v.(string)
 		mode, valid := ParseSplitMode(s)

@@ -5,6 +5,7 @@ package nfqueue
 import (
 	"bytes"
 	"encoding/binary"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -52,8 +53,8 @@ func TestFakePacketGoesBeforeTheSplitSegments(t *testing.T) {
 	if got := binary.BigEndian.Uint32(fake[24:28]); got != 7000 {
 		t.Fatalf("fake sequence %d, want the real one so DPI takes it for the hello", got)
 	}
-	if got := sniOf(fake[40:]); got != decoyHost {
-		t.Fatalf("fake server name %q, want %q", got, decoyHost)
+	if got := sniOf(fake[40:]); got != config.Default.FakeSNI {
+		t.Fatalf("fake server name %q, want %q", got, config.Default.FakeSNI)
 	}
 	if bytes.Contains(fake, []byte(realName)) {
 		t.Fatal("fake carries the real name")
@@ -87,8 +88,8 @@ func TestFakePacketOverIPv6(t *testing.T) {
 	if tcpChecksum(fake[8:24], fake[24:40], fake[ipv6HeaderLen:]) != 0 {
 		t.Fatal("fake TCP checksum does not verify")
 	}
-	if got := sniOf(fake[ipv6HeaderLen+20:]); got != decoyHost {
-		t.Fatalf("fake server name %q, want %q", got, decoyHost)
+	if got := sniOf(fake[ipv6HeaderLen+20:]); got != config.Default.FakeSNI {
+		t.Fatalf("fake server name %q, want %q", got, config.Default.FakeSNI)
 	}
 }
 
@@ -119,7 +120,7 @@ func TestFakePacketForHTTPRequest(t *testing.T) {
 		t.Fatalf("sent %d packets, want the fake", len(raw.v4))
 	}
 	body := raw.v4[0][40:]
-	if !isHTTPRequest(body) || !bytes.Contains(body, []byte("Host: "+decoyHost+"\r\n")) {
+	if !isHTTPRequest(body) || !bytes.Contains(body, []byte("Host: "+config.Default.FakeSNI+"\r\n")) {
 		t.Fatalf("fake HTTP request: %q", body)
 	}
 }
@@ -148,7 +149,7 @@ func TestNoFakePacketWhenOffOrNotAWebHandshake(t *testing.T) {
 // server, and answering it with another fake would loop.
 func TestQueuedFakePacketIsLeftAlone(t *testing.T) {
 	c := fakeConfig()
-	hello := captureClientHello(t, decoyHost)
+	hello := captureClientHello(t, config.Default.FakeSNI)
 	v4 := buildIPv4TCP(5, 443, hello)
 	v4[8] = c.FakeTTL
 	for name, pkt := range map[string][]byte{"ipv4": v4, "ipv6": buildIPv6TCP(443, hello, c.FakeTTL)} {
@@ -167,5 +168,26 @@ func TestPacketAtFakeTTLIsFixedWhenFakeIsOff(t *testing.T) {
 	pkt[8] = 3
 	if verdict, data := processPacket(pkt, &captureSender{}, &c); verdict != NF_ACCEPT || data == nil || data[8] != c.TargetTTL {
 		t.Fatal("with fake packets off, TTL 3 is fixed like any other")
+	}
+}
+
+func TestFakePacketNamesTheConfiguredHost(t *testing.T) {
+	// The longest names the setting allows must still fit one packet.
+	longest := strings.Repeat(strings.Repeat("a", 63)+".", 3) + strings.Repeat("a", 57) + ".com"
+	for _, host := range []string{"cdn.example.org", longest} {
+		c := fakeConfig()
+		c.TcpSplit, c.FakeSNI = false, host
+
+		tls := &captureSender{}
+		processPacket(buildIPv4TCP(5, 443, captureClientHello(t, realName)), tls, &c)
+		if len(tls.v4) != 1 || sniOf(tls.v4[0][40:]) != host || len(tls.v4[0]) > 1280-40 {
+			t.Fatalf("TLS decoy for %q", host)
+		}
+
+		web := &captureSender{}
+		processPacket(buildIPv4TCP(5, 80, []byte("GET / HTTP/1.1\r\nHost: "+realName+"\r\n\r\n")), web, &c)
+		if len(web.v4) != 1 || !bytes.Contains(web.v4[0], []byte("Host: "+host+"\r\n")) {
+			t.Fatalf("HTTP decoy for %q", host)
+		}
 	}
 }

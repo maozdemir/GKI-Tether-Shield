@@ -12,21 +12,13 @@ import (
 )
 
 // Fake packet ("--dpi-desync=fake" in zapret): ahead of a web handshake, send
-// a copy of it that names a harmless host and has a TTL just high enough to
+// a copy of it that names another host (FAKE_SNI) and has a TTL just high enough to
 // reach the carrier's DPI but too low to reach the server. DPI judges the
 // connection by the decoy; the server only ever sees the real handshake.
 //
 // A TCP packet carrying exactly FAKE_TTL is taken to be a decoy: service.sh
 // keeps it out of the NFQUEUE rules (queued, it would leave after the real
 // handshake) and the eBPF program does not rewrite its TTL.
-
-// decoyHost is the harmless name the fake packet shows to DPI.
-const decoyHost = "www.google.com"
-
-var (
-	decoyHello = buildDecoyHello(decoyHost)
-	decoyHTTP  = []byte("GET / HTTP/1.1\r\nHost: " + decoyHost + "\r\n\r\n")
-)
 
 // isQueuedFake reports whether a queued packet is one of our decoys.
 func isQueuedFake(c *config.Config, proto, ttl uint8) bool {
@@ -42,7 +34,8 @@ func sendFakeIPv4(payload []byte, raw rawSender, c *config.Config) {
 	if !web {
 		return
 	}
-	fake := buildFake(payload[:ihl+tcphl], ihl, data, finishIPv4(ihl, c.FakeTTL))
+	decoy := decoyFor(data, c.FakeSNI)
+	fake := buildFake(payload[:ihl+tcphl], ihl, decoy, finishIPv4(ihl, c.FakeTTL))
 	countFake(raw.send4(fake, [4]byte(payload[16:20])))
 }
 
@@ -55,7 +48,8 @@ func sendFakeIPv6(payload []byte, raw rawSender, c *config.Config) {
 	if !web {
 		return
 	}
-	fake := buildFake(payload[:ipv6HeaderLen+tcphl], ipv6HeaderLen, data, finishIPv6(c.FakeTTL))
+	decoy := decoyFor(data, c.FakeSNI)
+	fake := buildFake(payload[:ipv6HeaderLen+tcphl], ipv6HeaderLen, decoy, finishIPv6(c.FakeTTL))
 	countFake(raw.send6(fake, [16]byte(payload[24:40])))
 }
 
@@ -67,13 +61,17 @@ func countFake(sendErr error) {
 	}
 }
 
+// decoyFor returns a handshake of the same kind as real that names host.
+func decoyFor(real []byte, host string) []byte {
+	if isTLSClientHello(real) {
+		return buildDecoyHello(host)
+	}
+	return []byte("GET / HTTP/1.1\r\nHost: " + host + "\r\n\r\n")
+}
+
 // buildFake puts a decoy payload behind the real packet's IP and TCP headers,
 // keeping its sequence number so DPI takes it for the handshake.
-func buildFake(headers []byte, ipHdr int, real []byte, finish func(seg []byte) (src, dst []byte)) []byte {
-	decoy := decoyHTTP
-	if isTLSClientHello(real) {
-		decoy = decoyHello
-	}
+func buildFake(headers []byte, ipHdr int, decoy []byte, finish func(seg []byte) (src, dst []byte)) []byte {
 	fake := append(append(make([]byte, 0, len(headers)+len(decoy)), headers...), decoy...)
 	sealTCP(fake, ipHdr, finish)
 	return fake

@@ -227,3 +227,50 @@ func TestFakeInactiveWhenItsTTLIsTheTargetTTL(t *testing.T) {
 		t.Fatal("fake packets must stay off when FAKE_TTL equals TARGET_TTL")
 	}
 }
+
+func TestFakeSNISetting(t *testing.T) {
+	if Default.FakeSNI != "www.google.com" {
+		t.Fatalf("default decoy name %q", Default.FakeSNI)
+	}
+	if got := Parse(Default, strings.NewReader("FAKE_SNI= Www.Example-1.COM \n")); got.FakeSNI != "www.example-1.com" {
+		t.Fatalf("parsed %q", got.FakeSNI)
+	}
+	next, err := ApplyUpdate(Default, map[string]any{"FAKE_SNI": "cdn.example.org"})
+	if err != nil || next.FakeSNI != "cdn.example.org" {
+		t.Fatalf("API update: %q, %v", next.FakeSNI, err)
+	}
+	path := filepath.Join(t.TempDir(), "config.conf")
+	if err := SaveFile(path, next); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadFile(path, Default); got.FakeSNI != "cdn.example.org" {
+		t.Fatalf("round trip through config.conf: %q", got.FakeSNI)
+	}
+}
+
+// The name goes into config.conf and into an HTTP header, so anything that
+// is not a plain host name is refused.
+func TestFakeSNIRejectsWhatIsNotAHostName(t *testing.T) {
+	label := strings.Repeat("a", 63)
+	for _, bad := range []string{
+		"", "nodots", "a..com", ".example.com", "example.com.", "-a.example.com", "a-.example.com",
+		"exa mple.com", "example.com/path", "example.com:443", "https://example.com",
+		"a.com\nTARGET_TTL=1", "a.com\r\nX-Evil: 1", "$(reboot).com", "bücher.de", "1.2.3.4",
+		label + "a.com", strings.Repeat(label+".", 4) + "com",
+	} {
+		if _, err := ApplyUpdate(Default, map[string]any{"FAKE_SNI": bad}); err == nil {
+			t.Errorf("API accepted %q", bad)
+		}
+		if !strings.ContainsAny(bad, "\r\n") {
+			if got := Parse(Default, strings.NewReader("FAKE_SNI="+bad+"\n")); got.FakeSNI != Default.FakeSNI {
+				t.Errorf("config.conf accepted %q as %q", bad, got.FakeSNI)
+			}
+		}
+	}
+	if _, err := ApplyUpdate(Default, map[string]any{"FAKE_SNI": 5.0}); err == nil {
+		t.Error("API accepted a number")
+	}
+	if _, err := ApplyUpdate(Default, map[string]any{"FAKE_SNI": label + ".com"}); err != nil {
+		t.Errorf("a 63-character label is valid: %v", err)
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -69,6 +70,7 @@ type Config struct {
 	BlockQUIC         bool   `json:"BLOCK_QUIC"`
 	FakePacket        bool   `json:"FAKE_PACKET"`
 	FakeTTL           uint8  `json:"FAKE_TTL"`
+	FakeSNI           string `json:"FAKE_SNI"`
 	BufferbloatQoS    bool   `json:"BUFFERBLOAT_QOS"`
 	WifiPowerSaveLock bool   `json:"WIFI_POWER_SAVE_LOCK"`
 	TcpLowLatency     bool   `json:"TCP_LOW_LATENCY"`
@@ -87,6 +89,7 @@ var Default = Config{
 	BlockQUIC:         false,
 	FakePacket:        false,
 	FakeTTL:           2,
+	FakeSNI:           "www.google.com",
 	BufferbloatQoS:    true,
 	WifiPowerSaveLock: true,
 	TcpLowLatency:     true,
@@ -159,6 +162,10 @@ func applyConfigValue(c *Config, k, v string) {
 		if val, err := strconv.Atoi(v); err == nil && val > 0 && val <= maxFakeTTL {
 			c.FakeTTL = uint8(val)
 		}
+	case "FAKE_SNI":
+		if host, ok := parseHostName(v); ok {
+			c.FakeSNI = host
+		}
 	case "SPLIT_MODE":
 		if mode, ok := ParseSplitMode(v); ok {
 			c.SplitMode = mode
@@ -221,15 +228,39 @@ SPLIT_MODE=%s
 BLOCK_QUIC=%t
 FAKE_PACKET=%t
 FAKE_TTL=%d
+FAKE_SNI=%s
 BUFFERBLOAT_QOS=%t
 WIFI_POWER_SAVE_LOCK=%t
 TCP_LOW_LATENCY=%t
 DOH_ENABLED=%t
 DOH_PROVIDER=%s
 QUEUE_NUM=%d
-`, c.TargetTTL, c.TtlEngine, c.TcpSplit, c.SplitPos, c.SplitMode, c.BlockQUIC, c.FakePacket, c.FakeTTL, c.BufferbloatQoS, c.WifiPowerSaveLock, c.TcpLowLatency, c.DohEnabled, c.DohProvider, c.QueueNum)
+`, c.TargetTTL, c.TtlEngine, c.TcpSplit, c.SplitPos, c.SplitMode, c.BlockQUIC, c.FakePacket, c.FakeTTL, c.FakeSNI, c.BufferbloatQoS, c.WifiPowerSaveLock, c.TcpLowLatency, c.DohEnabled, c.DohProvider, c.QueueNum)
 
 	return module.WriteFileAtomic(path, []byte(content), 0o644)
+}
+
+// hostLabel is one dot-separated part of a host name.
+var hostLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+// parseHostName accepts a DNS name with at least one dot, lower-cased. It is
+// strict because the name is written to config.conf and into an HTTP header.
+func parseHostName(v string) (string, bool) {
+	host := strings.ToLower(strings.TrimSpace(v))
+	labels := strings.Split(host, ".")
+	if len(host) > 253 || len(labels) < 2 {
+		return "", false
+	}
+	for _, l := range labels {
+		if !hostLabel.MatchString(l) {
+			return "", false
+		}
+	}
+	// A numeric last part means an IP address, not a name.
+	if _, err := strconv.Atoi(labels[len(labels)-1]); err == nil {
+		return "", false
+	}
+	return host, true
 }
 
 // FakeActive reports whether decoy packets are sent. A decoy TTL equal to the

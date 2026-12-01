@@ -99,32 +99,39 @@ func TestTTLEngineStartClearsFiltersFromEarlierDaemon(t *testing.T) {
 	}
 }
 
-func TestTTLEngineFollowsFakePacketSetting(t *testing.T) {
+// The daemon's injected packets (decoys with a short TTL among them) carry
+// its mark and keep the TTL it gave them.
+func TestTTLEngineLeavesInjectedPacketsAlone(t *testing.T) {
 	netiftest.InNewNetns(t)
 	tx, rx := netiftest.AddVeth(t)
 	loadTestPrograms(t, 64) // skips when BPF is unavailable
 	useTempEngineStatus(t)
 	recv := netiftest.PacketSocket(t, rx.Attrs().Index, unix.SOCK_RAW, unix.ETH_P_ALL)
 	send := netiftest.PacketSocket(t, tx.Attrs().Index, unix.SOCK_RAW, unix.ETH_P_ALL)
-	arrivingTTL := func() uint8 {
-		p := tcpProbe4(3)
+
+	m := &Engine{active: config.TTLEngineNFQueue}
+	t.Cleanup(m.Shutdown)
+	m.Start(config.Config{TtlEngine: config.TTLEngineEBPF, TargetTTL: 64})
+
+	for _, tc := range []struct {
+		mark uint32
+		want uint8
+	}{
+		{netif.InjectMark, 3},
+		{netif.InjectMark | 0x30064, 3}, // Android's routing bits added
+		{0, 64},
+		{0xdeadc1a7, 64}, // Android's CLAT mark, which also has bit 30 set
+	} {
+		if err := unix.SetsockoptInt(send, unix.SOL_SOCKET, unix.SO_MARK, int(int32(tc.mark))); err != nil {
+			t.Fatal(err)
+		}
+		p := netif.ProbeIPv4(3, 5, testSrc4)
 		copy(p[len(p)-4:], netiftest.Marker)
 		if _, err := unix.Write(send, netif.EthFrame(0x0800, p)); err != nil {
 			t.Fatal(err)
 		}
-		return netiftest.ReadMatching(t, recv, netiftest.Marker)[netif.EthHeaderLen+8]
-	}
-
-	c := config.Config{TtlEngine: config.TTLEngineEBPF, TargetTTL: 64, FakePacket: true, FakeTTL: 3}
-	m := &Engine{active: config.TTLEngineNFQueue}
-	t.Cleanup(m.Shutdown)
-	m.Start(c)
-	if got := arrivingTTL(); got != 3 {
-		t.Fatalf("fake packet arrived with TTL %d, want 3", got)
-	}
-	c.FakePacket = false
-	m.Apply(c)
-	if got := arrivingTTL(); got != 64 {
-		t.Fatalf("with fake packets off TTL = %d, want 64", got)
+		if got := netiftest.ReadMatching(t, recv, netiftest.Marker)[netif.EthHeaderLen+8]; got != tc.want {
+			t.Errorf("mark %#x: TTL %d, want %d", tc.mark, got, tc.want)
+		}
 	}
 }

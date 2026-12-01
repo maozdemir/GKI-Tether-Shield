@@ -5,6 +5,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -195,7 +196,7 @@ func TestFakePacketSettings(t *testing.T) {
 		t.Fatalf("fake packets default to off with TTL 2, got %v / %d", Default.FakePacket, Default.FakeTTL)
 	}
 	got := Parse(Default, strings.NewReader("FAKE_PACKET=1\nFAKE_TTL=5\n"))
-	if !got.FakePacket || got.FakeTTL != 5 || !got.FakeActive() {
+	if !got.FakePacket || got.FakeTTL != 5 {
 		t.Fatalf("parsed %v / %d", got.FakePacket, got.FakeTTL)
 	}
 	for _, bad := range []string{"0", "33", "-1", "two"} {
@@ -216,15 +217,6 @@ func TestFakePacketSettings(t *testing.T) {
 	}
 	if got := LoadFile(path, Default); !got.FakePacket || got.FakeTTL != 4 {
 		t.Fatalf("round trip through config.conf: %v / %d", got.FakePacket, got.FakeTTL)
-	}
-}
-
-// A decoy TTL equal to the target TTL would exempt all rewritten traffic.
-func TestFakeInactiveWhenItsTTLIsTheTargetTTL(t *testing.T) {
-	c := Default
-	c.FakePacket, c.FakeTTL, c.TargetTTL = true, 10, 10
-	if c.FakeActive() {
-		t.Fatal("fake packets must stay off when FAKE_TTL equals TARGET_TTL")
 	}
 }
 
@@ -272,5 +264,66 @@ func TestFakeSNIRejectsWhatIsNotAHostName(t *testing.T) {
 	}
 	if _, err := ApplyUpdate(Default, map[string]any{"FAKE_SNI": label + ".com"}); err != nil {
 		t.Errorf("a 63-character label is valid: %v", err)
+	}
+}
+
+func TestSplitCutsAndDisorderSettings(t *testing.T) {
+	if Default.SplitCuts != "1,midsni" || Default.SplitDisorder {
+		t.Fatalf("defaults: %q / %v", Default.SplitCuts, Default.SplitDisorder)
+	}
+	got := Parse(Default, strings.NewReader("SPLIT_MODE=custom\nSPLIT_CUTS= 2, MidSNI ,endsni-3\nSPLIT_DISORDER=1\n"))
+	if got.SplitMode != SplitModeCustom || got.SplitCuts != "2,midsni,endsni-3" || !got.SplitDisorder {
+		t.Fatalf("parsed %+v", got)
+	}
+	for _, bad := range []string{"", "0", "70000", "midsni+", "midsni+1000", "sni*2", "host", "1,,2", "1;2", "1,2,3,4,5,6,7,8,9"} {
+		if _, err := ApplyUpdate(Default, map[string]any{"SPLIT_CUTS": bad}); err == nil {
+			t.Errorf("API accepted cuts %q", bad)
+		}
+		if got := Parse(Default, strings.NewReader("SPLIT_CUTS="+bad+"\n")); got.SplitCuts != Default.SplitCuts {
+			t.Errorf("config.conf accepted cuts %q", bad)
+		}
+	}
+	if _, err := ApplyUpdate(Default, map[string]any{"SPLIT_CUTS": "1\nTARGET_TTL=1"}); err == nil {
+		t.Error("API accepted a newline")
+	}
+	next, err := ApplyUpdate(Default, map[string]any{"SPLIT_MODE": "custom", "SPLIT_CUTS": "sni+1", "SPLIT_DISORDER": "1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "config.conf")
+	if err := SaveFile(path, next); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadFile(path, Default); got != next {
+		t.Fatalf("round trip: %+v != %+v", got, next)
+	}
+}
+
+func TestParseCuts(t *testing.T) {
+	got, err := ParseCuts("7,sni,midsni+2,endsni-3")
+	want := []Cut{{Offset: 7}, {Anchor: "sni"}, {Anchor: "midsni", Offset: 2}, {Anchor: "endsni", Offset: -3}}
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("ParseCuts = %+v, %v", got, err)
+	}
+}
+
+func TestFakeFoolingSetting(t *testing.T) {
+	if Default.FakeFooling != "ttl" {
+		t.Fatalf("default fooling %q", Default.FakeFooling)
+	}
+	for in, want := range map[string]string{"badseq": "badseq", " TTL, md5sig ": "ttl,md5sig", "badsum,badsum": "badsum"} {
+		if got := Parse(Default, strings.NewReader("FAKE_FOOLING="+in+"\n")).FakeFooling; got != want {
+			t.Errorf("FAKE_FOOLING=%q -> %q, want %q", in, got, want)
+		}
+		next, err := ApplyUpdate(Default, map[string]any{"FAKE_FOOLING": in})
+		if err != nil || next.FakeFooling != want {
+			t.Errorf("API %q -> %q, %v", in, next.FakeFooling, err)
+		}
+	}
+	// A decoy that nothing stops from reaching the server breaks connections.
+	for _, bad := range []string{"", "none", "ttl,", "badack", "ttl\nQUEUE_NUM=1"} {
+		if _, err := ApplyUpdate(Default, map[string]any{"FAKE_FOOLING": bad}); err == nil {
+			t.Errorf("API accepted %q", bad)
+		}
 	}
 }

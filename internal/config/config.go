@@ -55,8 +55,9 @@ func ParseTTLEngine(v string) (string, bool) {
 // Where to split the first data segment of a web connection so that SNI-
 // or Host-based DPI never sees the full server name in one packet.
 const (
-	SplitModeAuto  = "auto"  // inside the TLS SNI / HTTP Host name; fixed position if not found
-	SplitModeFixed = "fixed" // always at SPLIT_POS bytes
+	SplitModeAuto   = "auto"   // inside the TLS SNI / HTTP Host name; fixed position if not found
+	SplitModeFixed  = "fixed"  // always at SPLIT_POS bytes
+	SplitModeCustom = "custom" // at the SPLIT_CUTS markers
 )
 
 // Config is the content of config.conf.
@@ -67,10 +68,13 @@ type Config struct {
 	TcpSplit          bool   `json:"TCP_SPLIT"`
 	SplitPos          int    `json:"SPLIT_POS"`
 	SplitMode         string `json:"SPLIT_MODE"`
+	SplitCuts         string `json:"SPLIT_CUTS"`
+	SplitDisorder     bool   `json:"SPLIT_DISORDER"`
 	BlockQUIC         bool   `json:"BLOCK_QUIC"`
 	FakePacket        bool   `json:"FAKE_PACKET"`
 	FakeTTL           uint8  `json:"FAKE_TTL"`
 	FakeSNI           string `json:"FAKE_SNI"`
+	FakeFooling       string `json:"FAKE_FOOLING"`
 	BufferbloatQoS    bool   `json:"BUFFERBLOAT_QOS"`
 	WifiPowerSaveLock bool   `json:"WIFI_POWER_SAVE_LOCK"`
 	TcpLowLatency     bool   `json:"TCP_LOW_LATENCY"`
@@ -86,10 +90,13 @@ var Default = Config{
 	TcpSplit:          true,
 	SplitPos:          2,
 	SplitMode:         SplitModeAuto,
+	SplitCuts:         "1,midsni",
+	SplitDisorder:     false,
 	BlockQUIC:         false,
 	FakePacket:        false,
 	FakeTTL:           2,
 	FakeSNI:           "www.google.com",
+	FakeFooling:       FoolTTL,
 	BufferbloatQoS:    true,
 	WifiPowerSaveLock: true,
 	TcpLowLatency:     true,
@@ -166,6 +173,16 @@ func applyConfigValue(c *Config, k, v string) {
 		if host, ok := parseHostName(v); ok {
 			c.FakeSNI = host
 		}
+	case "SPLIT_CUTS":
+		if cuts, err := normalizeCuts(v); err == nil {
+			c.SplitCuts = cuts
+		}
+	case "SPLIT_DISORDER":
+		c.SplitDisorder = parseBool(v)
+	case "FAKE_FOOLING":
+		if fooling, err := normalizeFooling(v); err == nil {
+			c.FakeFooling = fooling
+		}
 	case "SPLIT_MODE":
 		if mode, ok := ParseSplitMode(v); ok {
 			c.SplitMode = mode
@@ -193,10 +210,10 @@ func applyConfigValue(c *Config, k, v string) {
 	}
 }
 
-// ParseSplitMode accepts "auto" or "fixed" (case-insensitive).
+// ParseSplitMode accepts "auto", "fixed" or "custom" (case-insensitive).
 func ParseSplitMode(v string) (string, bool) {
 	switch mode := strings.ToLower(strings.TrimSpace(v)); mode {
-	case SplitModeAuto, SplitModeFixed:
+	case SplitModeAuto, SplitModeFixed, SplitModeCustom:
 		return mode, true
 	}
 	return "", false
@@ -225,17 +242,20 @@ TTL_ENGINE=%s
 TCP_SPLIT=%t
 SPLIT_POS=%d
 SPLIT_MODE=%s
+SPLIT_CUTS=%s
+SPLIT_DISORDER=%t
 BLOCK_QUIC=%t
 FAKE_PACKET=%t
 FAKE_TTL=%d
 FAKE_SNI=%s
+FAKE_FOOLING=%s
 BUFFERBLOAT_QOS=%t
 WIFI_POWER_SAVE_LOCK=%t
 TCP_LOW_LATENCY=%t
 DOH_ENABLED=%t
 DOH_PROVIDER=%s
 QUEUE_NUM=%d
-`, c.TargetTTL, c.TtlEngine, c.TcpSplit, c.SplitPos, c.SplitMode, c.BlockQUIC, c.FakePacket, c.FakeTTL, c.FakeSNI, c.BufferbloatQoS, c.WifiPowerSaveLock, c.TcpLowLatency, c.DohEnabled, c.DohProvider, c.QueueNum)
+`, c.TargetTTL, c.TtlEngine, c.TcpSplit, c.SplitPos, c.SplitMode, c.SplitCuts, c.SplitDisorder, c.BlockQUIC, c.FakePacket, c.FakeTTL, c.FakeSNI, c.FakeFooling, c.BufferbloatQoS, c.WifiPowerSaveLock, c.TcpLowLatency, c.DohEnabled, c.DohProvider, c.QueueNum)
 
 	return module.WriteFileAtomic(path, []byte(content), 0o644)
 }
@@ -261,11 +281,4 @@ func parseHostName(v string) (string, bool) {
 		return "", false
 	}
 	return host, true
-}
-
-// FakeActive reports whether decoy packets are sent. A decoy TTL equal to the
-// target TTL would exempt every rewritten packet from the queue rules and
-// the eBPF program, so that combination counts as off.
-func (c Config) FakeActive() bool {
-	return c.FakePacket && c.FakeTTL != c.TargetTTL
 }

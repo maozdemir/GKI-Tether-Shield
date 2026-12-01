@@ -69,7 +69,7 @@ func TestIsWebSplitCandidate(t *testing.T) {
 func TestBuildSplitRejectsMalformedHeaders(t *testing.T) {
 	// A TCP data offset below 20 bytes must not cause out-of-range writes.
 	pkt := buildIPv4TCP(0, 443, clientHello)
-	if _, _, ok := buildSplitIPv4TCP(pkt, 2, 64); ok {
+	if _, ok := buildSplitIPv4TCP(pkt, []int{2}, 64); ok {
 		t.Fatal("expected malformed packet to be rejected")
 	}
 }
@@ -81,7 +81,7 @@ func FuzzIsWebSplitCandidate(f *testing.F) {
 	f.Fuzz(func(t *testing.T, pkt []byte) {
 		if isWebSplitCandidate(pkt) {
 			// Anything accepted must be safe to split and process.
-			_, _, _ = buildSplitIPv4TCP(pkt, 2, 64)
+			_, _ = buildSplitIPv4TCP(pkt, []int{2}, 64)
 			_, _ = processPacket(append([]byte(nil), pkt...), &captureSender{}, &config.Default)
 		}
 	})

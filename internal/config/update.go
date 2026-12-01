@@ -33,16 +33,33 @@ func ApplyUpdate(base Config, update map[string]any) (Config, error) {
 		}
 		next.FakeSNI = host
 	}
+	for key, f := range map[string]struct {
+		field     *string
+		normalize func(string) (string, error)
+	}{
+		"SPLIT_CUTS":   {&next.SplitCuts, normalizeCuts},
+		"FAKE_FOOLING": {&next.FakeFooling, normalizeFooling},
+	} {
+		if v, ok := update[key]; ok {
+			s, _ := v.(string)
+			value, err := f.normalize(s)
+			if err != nil {
+				return base, err
+			}
+			*f.field = value
+		}
+	}
 	if v, ok := update["SPLIT_MODE"]; ok {
 		s, _ := v.(string)
 		mode, valid := ParseSplitMode(s)
 		if !valid {
-			return base, fmt.Errorf("SPLIT_MODE must be %q or %q", SplitModeAuto, SplitModeFixed)
+			return base, fmt.Errorf("SPLIT_MODE must be %q, %q or %q", SplitModeAuto, SplitModeFixed, SplitModeCustom)
 		}
 		next.SplitMode = mode
 	}
 	boolFields := map[string]*bool{
 		"TCP_SPLIT":            &next.TcpSplit,
+		"SPLIT_DISORDER":       &next.SplitDisorder,
 		"BLOCK_QUIC":           &next.BlockQUIC,
 		"FAKE_PACKET":          &next.FakePacket,
 		"BUFFERBLOAT_QOS":      &next.BufferbloatQoS,

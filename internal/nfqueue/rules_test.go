@@ -3,12 +3,15 @@
 package nfqueue
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/maozdemir/GKI-Tether-Shield/internal/netif"
 )
 
 // queueRules runs service.sh's setup_queue_rules with conf as config.conf and
@@ -57,31 +60,21 @@ func indexOfRule(rules []string, want string) int {
 	return -1
 }
 
-// A queued fake would leave after the real handshake, so the firewall must
-// let it pass before anything can queue it.
-func TestServiceRulesLetFakePacketsSkipTheQueue(t *testing.T) {
-	rules := queueRules(t, "FAKE_PACKET=1\nFAKE_TTL=3\n")
-	for ipt, match := range map[string]string{"iptables": "-m ttl --ttl-eq 3", "ip6tables": "-m hl --hl-eq 3"} {
-		skip := indexOfRule(rules, ipt+" -t mangle -A tshield_wan -p tcp "+match+" -j RETURN")
+// The daemon's own packets must not come back through the queue: a queued
+// decoy would leave after the handshake, and segments would be split again.
+func TestServiceRulesLetInjectedPacketsSkipTheQueue(t *testing.T) {
+	rules := queueRules(t, "")
+	mark := fmt.Sprintf("-m mark --mark %#x/%#x -j RETURN", netif.InjectMark, netif.InjectMarkMask)
+	for _, ipt := range []string{"iptables", "ip6tables"} {
+		skip := indexOfRule(rules, ipt+" -t mangle -A tshield_wan "+mark)
 		jump := indexOfRule(rules, ipt+" -t mangle -A tshield_wan -j tshield_out")
-		if skip < 0 || jump < 0 || skip > jump {
-			t.Fatalf("%s: fake rule at %d, jump to the queue rules at %d:\n%s", ipt, skip, jump, strings.Join(rules, "\n"))
+		if netif.InjectMark == 0 || skip < 0 || jump < 0 || skip > jump {
+			t.Fatalf("%s: mark rule at %d, jump to the queue rules at %d:\n%s", ipt, skip, jump, strings.Join(rules, "\n"))
 		}
-	}
-}
-
-func TestServiceRulesWithoutFakePackets(t *testing.T) {
-	for name, conf := range map[string]string{
-		"default":            "",
-		"off":                "FAKE_PACKET=0\nFAKE_TTL=3\n",
-		"same as TARGET_TTL": "FAKE_PACKET=1\nFAKE_TTL=10\nTARGET_TTL=10\n",
-	} {
-		if rules := queueRules(t, conf); indexOfRule(rules, "-p tcp -m ttl --ttl-eq") >= 0 || indexOfRule(rules, "-p tcp -m hl --hl-eq") >= 0 {
-			t.Errorf("%s: unexpected exemption:\n%s", name, strings.Join(rules, "\n"))
+		// A hello over several packets, plus injected segments and decoys,
+		// needs more than the first six packets.
+		if indexOfRule(rules, ipt+" -t mangle -I tshield_out 1 -p tcp -m multiport --dports 80,443 -m connbytes --connbytes-dir original --connbytes-mode packets --connbytes 1:12") < 0 {
+			t.Fatalf("%s: web handshake rule:\n%s", ipt, strings.Join(rules, "\n"))
 		}
-	}
-	// An out-of-range value falls back to 2, as in the daemon.
-	if rules := queueRules(t, "FAKE_PACKET=1\nFAKE_TTL=99\n"); indexOfRule(rules, "--ttl-eq 2 -j RETURN") < 0 {
-		t.Errorf("FAKE_TTL=99:\n%s", strings.Join(rules, "\n"))
 	}
 }

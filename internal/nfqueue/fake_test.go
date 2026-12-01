@@ -145,32 +145,6 @@ func TestNoFakePacketWhenOffOrNotAWebHandshake(t *testing.T) {
 	}
 }
 
-// If the fake is queued anyway, rewriting its TTL would let it reach the
-// server, and answering it with another fake would loop.
-func TestQueuedFakePacketIsLeftAlone(t *testing.T) {
-	c := fakeConfig()
-	hello := captureClientHello(t, config.Default.FakeSNI)
-	v4 := buildIPv4TCP(5, 443, hello)
-	v4[8] = c.FakeTTL
-	for name, pkt := range map[string][]byte{"ipv4": v4, "ipv6": buildIPv6TCP(443, hello, c.FakeTTL)} {
-		raw := &captureSender{}
-		verdict, data := processPacket(pkt, raw, &c)
-		if verdict != NF_ACCEPT || data != nil || len(raw.v4)+len(raw.v6) != 0 {
-			t.Errorf("%s: verdict %d, rewritten %v, sent %d", name, verdict, data != nil, len(raw.v4)+len(raw.v6))
-		}
-	}
-}
-
-func TestPacketAtFakeTTLIsFixedWhenFakeIsOff(t *testing.T) {
-	c := config.Default
-	c.FakeTTL, c.TcpSplit = 3, false
-	pkt := buildIPv4TCP(5, 443, captureClientHello(t, realName))
-	pkt[8] = 3
-	if verdict, data := processPacket(pkt, &captureSender{}, &c); verdict != NF_ACCEPT || data == nil || data[8] != c.TargetTTL {
-		t.Fatal("with fake packets off, TTL 3 is fixed like any other")
-	}
-}
-
 func TestFakePacketNamesTheConfiguredHost(t *testing.T) {
 	// The longest names the setting allows must still fit one packet.
 	longest := strings.Repeat(strings.Repeat("a", 63)+".", 3) + strings.Repeat("a", 57) + ".com"
@@ -189,5 +163,63 @@ func TestFakePacketNamesTheConfiguredHost(t *testing.T) {
 		if len(web.v4) != 1 || !bytes.Contains(web.v4[0], []byte("Host: "+host+"\r\n")) {
 			t.Fatalf("HTTP decoy for %q", host)
 		}
+	}
+}
+
+// decoy runs one hello through the packet path with the given fooling and
+// returns the real packet and the decoy (nil if none was sent).
+func decoy(t *testing.T, fooling string, tcpOptionWords int) (sent, fake []byte) {
+	t.Helper()
+	c := fakeConfig()
+	c.TcpSplit, c.FakeFooling = false, fooling
+	hello := captureClientHello(t, realName)
+	sent = buildIPv4TCP(5+tcpOptionWords, 443, hello)
+	binary.BigEndian.PutUint32(sent[24:28], 100000) // sequence number
+	raw := &captureSender{}
+	processPacket(append([]byte(nil), sent...), raw, &c)
+	if len(raw.v4) == 0 {
+		return sent, nil
+	}
+	return sent, raw.v4[0]
+}
+
+func TestDecoyFooling(t *testing.T) {
+	verifies := func(p []byte) bool { return tcpChecksum(p[12:16], p[16:20], p[20:]) == 0 }
+	seqOf := func(p []byte) uint32 { return binary.BigEndian.Uint32(p[24:28]) }
+	target, short := config.Default.TargetTTL, fakeConfig().FakeTTL
+
+	_, f := decoy(t, "ttl", 0)
+	if f[8] != short || seqOf(f) != 100000 || !verifies(f) || f[32]>>4 != 5 {
+		t.Errorf("ttl: TTL %d seq %d", f[8], seqOf(f))
+	}
+	_, f = decoy(t, "badseq", 0)
+	if f[8] != target || seqOf(f) != 100000-10000 || !verifies(f) {
+		t.Errorf("badseq: TTL %d seq %d", f[8], seqOf(f))
+	}
+	_, f = decoy(t, "badsum", 0)
+	if f[8] != target || seqOf(f) != 100000 || verifies(f) || calcChecksum(f[:20]) != 0 {
+		t.Errorf("badsum: TTL %d, TCP checksum verifies=%v", f[8], verifies(f))
+	}
+	_, f = decoy(t, "md5sig", 0)
+	if f[8] != target || f[32]>>4 != 10 || f[40] != 19 || f[41] != 18 || f[58] != 1 || f[59] != 1 || !verifies(f) {
+		t.Errorf("md5sig: TTL %d, header % x", f[8], f[20:60])
+	}
+	if sniOf(f[60:]) != config.Default.FakeSNI || int(binary.BigEndian.Uint16(f[2:4])) != len(f) {
+		t.Error("md5sig: decoy payload or length wrong")
+	}
+	_, f = decoy(t, "ttl,md5sig", 0)
+	if f[8] != short || f[32]>>4 != 10 {
+		t.Errorf("ttl,md5sig: TTL %d, offset %d", f[8], f[32]>>4)
+	}
+}
+
+// With no room for the MD5 option the decoy would reach the server as real
+// data, so none is sent.
+func TestNoDecoyWhenTheMD5OptionDoesNotFit(t *testing.T) {
+	if _, f := decoy(t, "md5sig", 6); f != nil {
+		t.Fatal("decoy sent without the option that protects it")
+	}
+	if _, f := decoy(t, "md5sig", 5); f == nil || f[32]>>4 != 15 {
+		t.Fatal("a 60-byte TCP header is still allowed")
 	}
 }

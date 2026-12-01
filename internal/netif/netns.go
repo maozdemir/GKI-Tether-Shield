@@ -91,3 +91,12 @@ func EnsureClsact(n *Netns, l netlink.Link) error {
 	}
 	return nil
 }
+
+// InjectMark is the socket mark on the packets the daemon injects: service.sh
+// keeps them out of the queue rules and the eBPF program leaves them alone
+// (as TSHIELD_MARK in ttl.c). Android's routing marks use the bits below
+// InjectMarkMask, which stay free for it.
+const (
+	InjectMark     = 0x40000000
+	InjectMarkMask = 0xffe00000
+)

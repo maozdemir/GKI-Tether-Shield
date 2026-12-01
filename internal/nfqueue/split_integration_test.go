@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/maozdemir/GKI-Tether-Shield/internal/config"
+	"github.com/maozdemir/GKI-Tether-Shield/internal/netif"
 )
 
 // TestRawSocketsInjectSplitSegments sends split segments through the real
@@ -23,6 +24,12 @@ func TestRawSocketsInjectSplitSegments(t *testing.T) {
 	}
 	raw := OpenRawSockets()
 	defer raw.Close()
+	// The mark is what keeps injected packets out of the queue rules.
+	for _, fd := range []int{raw.v4, raw.v6} {
+		if mark, err := syscall.GetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_MARK); err != nil || mark != netif.InjectMark || mark == 0 {
+			t.Fatalf("raw socket mark %#x, %v", mark, err)
+		}
+	}
 	hello := captureClientHello(t, "blocked.example.com")
 
 	t.Run("ipv4", func(t *testing.T) {
@@ -30,12 +37,12 @@ func TestRawSocketsInjectSplitSegments(t *testing.T) {
 		copy(pkt[12:16], []byte{127, 0, 0, 1})
 		copy(pkt[16:20], []byte{127, 0, 0, 1})
 		binary.BigEndian.PutUint16(pkt[20:22], 50000) // source port
-		seg1, seg2, ok := buildSplitIPv4TCP(pkt, splitPosition(hello, config.SplitModeAuto, 2), 64)
+		segs, ok := buildSplitIPv4TCP(pkt, []int{splitPosition(hello, config.SplitModeAuto, 2)}, 64)
 		if !ok {
 			t.Fatal("build failed")
 		}
-		got := injectAndReceive(t, syscall.AF_INET, func(p []byte) error { return raw.send4(p, [4]byte{127, 0, 0, 1}) }, seg1, seg2)
-		for i, want := range [][]byte{seg1[20:], seg2[20:]} {
+		got := injectAndReceive(t, syscall.AF_INET, func(p []byte) error { return raw.send4(p, [4]byte{127, 0, 0, 1}) }, segs[0], segs[1])
+		for i, want := range [][]byte{segs[0][20:], segs[1][20:]} {
 			if !bytes.Equal(got[i], want) {
 				t.Fatalf("segment %d differs after injection", i)
 			}
@@ -47,12 +54,12 @@ func TestRawSocketsInjectSplitSegments(t *testing.T) {
 		loopback := [16]byte{15: 1}
 		copy(pkt[8:24], loopback[:])
 		copy(pkt[24:40], loopback[:])
-		seg1, seg2, ok := buildSplitIPv6TCP(pkt, splitPosition(hello, config.SplitModeAuto, 2), 64)
+		segs, ok := buildSplitIPv6TCP(pkt, []int{splitPosition(hello, config.SplitModeAuto, 2)}, 64)
 		if !ok {
 			t.Fatal("build failed")
 		}
-		got := injectAndReceive(t, syscall.AF_INET6, func(p []byte) error { return raw.send6(p, loopback) }, seg1, seg2)
-		for i, want := range [][]byte{seg1[ipv6HeaderLen:], seg2[ipv6HeaderLen:]} {
+		got := injectAndReceive(t, syscall.AF_INET6, func(p []byte) error { return raw.send6(p, loopback) }, segs[0], segs[1])
+		for i, want := range [][]byte{segs[0][ipv6HeaderLen:], segs[1][ipv6HeaderLen:]} {
 			if !bytes.Equal(got[i], want) {
 				t.Fatalf("segment %d differs after injection", i)
 			}

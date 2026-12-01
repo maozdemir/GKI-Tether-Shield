@@ -17,7 +17,6 @@ import (
 // Used for safe lookups in a Collection or CollectionSpec.
 const (
 	ttlMapCounters  = "counters"
-	ttlMapFakeTtl   = "fake_ttl"
 	ttlMapTargetTtl = "target_ttl"
 	ttlProgFixTtl   = "fix_ttl"
 	ttlVarL3Off     = "l3_off"
@@ -73,7 +72,6 @@ type ttlProgramSpecs struct {
 // It can be passed ebpf.CollectionSpec.Assign.
 type ttlMapSpecs struct {
 	Counters  *ebpf.MapSpec `ebpf:"counters"`
-	FakeTtl   *ebpf.MapSpec `ebpf:"fake_ttl"`
 	TargetTtl *ebpf.MapSpec `ebpf:"target_ttl"`
 }
 
@@ -105,14 +103,12 @@ func (o *ttlObjects) Close() error {
 // It can be passed to loadTtlObjects or ebpf.CollectionSpec.LoadAndAssign.
 type ttlMaps struct {
 	Counters  *ebpf.Map `ebpf:"counters"`
-	FakeTtl   *ebpf.Map `ebpf:"fake_ttl"`
 	TargetTtl *ebpf.Map `ebpf:"target_ttl"`
 }
 
 func (m *ttlMaps) Close() error {
 	return _TtlClose(
 		m.Counters,
-		m.FakeTtl,
 		m.TargetTtl,
 	)
 }

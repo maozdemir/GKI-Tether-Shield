@@ -12,18 +12,22 @@ import (
 )
 
 // Fake packet ("--dpi-desync=fake" in zapret): ahead of a web handshake, send
-// a copy of it that names another host (FAKE_SNI) and has a TTL just high enough to
-// reach the carrier's DPI but too low to reach the server. DPI judges the
-// connection by the decoy; the server only ever sees the real handshake.
+// a copy of it that names another host (FAKE_SNI) and that the server will not
+// accept. DPI judges the connection by the decoy; the server only ever sees
+// the real handshake. What stops the server is FAKE_FOOLING:
 //
-// A TCP packet carrying exactly FAKE_TTL is taken to be a decoy: service.sh
-// keeps it out of the NFQUEUE rules (queued, it would leave after the real
-// handshake) and the eBPF program does not rewrite its TTL.
+//	ttl     it expires between the carrier's DPI and the server (FAKE_TTL)
+//	badseq  its sequence number lies before the receive window
+//	badsum  its TCP checksum is wrong
+//	md5sig  it carries a TCP MD5 option nobody asked for (many servers, but
+//	        not all, then drop it)
 
-// isQueuedFake reports whether a queued packet is one of our decoys.
-func isQueuedFake(c *config.Config, proto, ttl uint8) bool {
-	return c.FakeActive() && proto == ipProtoTCP && ttl == c.FakeTTL
-}
+const (
+	badSeqShift  = 10000 // zapret's default
+	tcpOptMD5    = 19
+	md5OptionLen = 18
+	maxTCPHeader = 60
+)
 
 func sendFakeIPv4(payload []byte, raw rawSender, c *config.Config) {
 	ihl, tcphl, ok := ipv4TCPHeaderLens(payload)
@@ -34,9 +38,11 @@ func sendFakeIPv4(payload []byte, raw rawSender, c *config.Config) {
 	if !web {
 		return
 	}
-	decoy := decoyFor(data, c.FakeSNI)
-	fake := buildFake(payload[:ihl+tcphl], ihl, decoy, finishIPv4(ihl, c.FakeTTL))
-	countFake(raw.send4(fake, [4]byte(payload[16:20])))
+	fake, ok := buildFake(payload[:ihl+tcphl], ihl, decoyFor(data, c.FakeSNI), c,
+		func(ttl uint8) func([]byte) ([]byte, []byte) { return finishIPv4(ihl, ttl) })
+	if ok {
+		countFake(raw.send4(fake, [4]byte(payload[16:20])))
+	}
 }
 
 func sendFakeIPv6(payload []byte, raw rawSender, c *config.Config) {
@@ -48,9 +54,11 @@ func sendFakeIPv6(payload []byte, raw rawSender, c *config.Config) {
 	if !web {
 		return
 	}
-	decoy := decoyFor(data, c.FakeSNI)
-	fake := buildFake(payload[:ipv6HeaderLen+tcphl], ipv6HeaderLen, decoy, finishIPv6(c.FakeTTL))
-	countFake(raw.send6(fake, [16]byte(payload[24:40])))
+	fake, ok := buildFake(payload[:ipv6HeaderLen+tcphl], ipv6HeaderLen, decoyFor(data, c.FakeSNI), c,
+		finishIPv6)
+	if ok {
+		countFake(raw.send6(fake, [16]byte(payload[24:40])))
+	}
 }
 
 // countFake counts a decoy that was sent. A failed one is only a missed
@@ -70,11 +78,38 @@ func decoyFor(real []byte, host string) []byte {
 }
 
 // buildFake puts a decoy payload behind the real packet's IP and TCP headers,
-// keeping its sequence number so DPI takes it for the handshake.
-func buildFake(headers []byte, ipHdr int, decoy []byte, finish func(seg []byte) (src, dst []byte)) []byte {
-	fake := append(append(make([]byte, 0, len(headers)+len(decoy)), headers...), decoy...)
-	sealTCP(fake, ipHdr, finish)
-	return fake
+// keeping its sequence number (unless badseq) so DPI takes it for the
+// handshake. ok is false when the decoy could not be made harmless.
+func buildFake(headers []byte, ipHdr int, decoy []byte, c *config.Config,
+	finish func(ttl uint8) func(seg []byte) (src, dst []byte)) (fake []byte, ok bool) {
+	ttl := c.TargetTTL
+	if c.Fools(config.FoolTTL) {
+		ttl = c.FakeTTL
+	}
+	var option []byte
+	if c.Fools(config.FoolMD5Sig) {
+		// Two NOPs pad the option to whole 32-bit words.
+		option = append(make([]byte, md5OptionLen, md5OptionLen+2), 1, 1)
+		option[0], option[1] = tcpOptMD5, md5OptionLen
+		_, _ = rand.Read(option[2:md5OptionLen])
+		if len(headers)-ipHdr+len(option) > maxTCPHeader {
+			return nil, false
+		}
+	}
+	// The option goes first: after an end-of-options byte it would be ignored.
+	base := ipHdr + tcpMinHeaderLen
+	fake = append(make([]byte, 0, len(headers)+len(option)+len(decoy)), headers[:base]...)
+	fake = append(append(append(fake, option...), headers[base:]...), decoy...)
+	fake[ipHdr+12] += byte(len(option)/4) << 4
+	if c.Fools(config.FoolBadSeq) {
+		seq := binary.BigEndian.Uint32(fake[ipHdr+4:])
+		binary.BigEndian.PutUint32(fake[ipHdr+4:], seq-badSeqShift)
+	}
+	sealTCP(fake, ipHdr, finish(ttl))
+	if c.Fools(config.FoolBadSum) {
+		fake[ipHdr+16] ^= 0x01
+	}
+	return fake, true
 }
 
 // buildDecoyHello builds a small TLS ClientHello naming host. crypto/tls

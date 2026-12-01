@@ -36,15 +36,6 @@ read_net_settings() {
     # 4 queues (NumQueues in internal/config) must fit below 65536.
     { [ "$QUEUE" -ge 1 ] && [ "$QUEUE" -le 65531 ]; } || QUEUE=6464
     QUEUE_END=$((QUEUE + 3))
-
-    # FAKE_SKIP: the TTL of the daemon's decoy packets, empty when it sends
-    # none (as FakeActive in internal/config).
-    FAKE_SKIP=""
-    conf_enabled FAKE_PACKET 0 || return 0
-    conf_value FAKE_TTL 2
-    case "$CONF_VALUE" in ''|*[!0-9]*) CONF_VALUE=2 ;; esac
-    { [ "$CONF_VALUE" -ge 1 ] && [ "$CONF_VALUE" -le 32 ]; } || CONF_VALUE=2
-    [ "$CONF_VALUE" = "$TTL" ] || FAKE_SKIP=$CONF_VALUE
 }
 
 # Cellular interface names differ per SoC (Qualcomm rmnet*, MediaTek ccmni*,
@@ -191,6 +182,8 @@ CHAIN=tshield_out       # the actual queueing rules
 # 1) Intercept ports 80, 443 for GoodbyeDPI / TLS SNI splitting
 # 2) Intercept packets whose TTL is not TARGET_TTL, for normalization
 # 3) Completely bypass BitTorrent, gaming UDP, and bulk file downloads
+# The daemon's own packets (socket mark, InjectMark in internal/netif) are
+# never queued: they are already as they should be.
 # Packets are spread over 4 queues (QUEUE_NUM..+3, one daemon worker per
 # queue, NumQueues in internal/config) by flow hash, preserving per-flow order.
 # Falls back to a single queue if --queue-balance is unsupported.
@@ -203,13 +196,13 @@ setup_queue_rules() {
         iptables -t mangle -A $CHAIN -m ttl ! --ttl-eq "$TTL" -j NFQUEUE $QUEUE_TARGET
     fi
     # The TLS ClientHello / HTTP request is within the first few packets of a
-    # connection, so only those need DPI splitting. Matching just packets 1-6
+    # connection, so only those need DPI splitting. Matching just packets 1-12
     # keeps bulk HTTPS (streaming, downloads) out of userspace. Packets with
     # another TTL are still queued by the rule above for TTL normalization.
     # Falls back to queueing all web packets if xt_connbytes is unavailable.
     sysctl -w net.netfilter.nf_conntrack_acct=1 2>/dev/null
     iptables -t mangle -I $CHAIN 1 -p tcp -m multiport --dports 80,443 \
-        -m connbytes --connbytes-dir original --connbytes-mode packets --connbytes 1:6 \
+        -m connbytes --connbytes-dir original --connbytes-mode packets --connbytes 1:12 \
         -j NFQUEUE $QUEUE_TARGET 2>/dev/null ||
         iptables -t mangle -I $CHAIN 1 -p tcp -m multiport --dports 80,443 -j NFQUEUE $QUEUE_TARGET
 
@@ -223,7 +216,7 @@ setup_queue_rules() {
         ip6tables -t mangle -A $CHAIN -j NFQUEUE $QUEUE_TARGET
     # IPv6 web handshakes for DPI splitting, as for IPv4 above.
     ip6tables -t mangle -I $CHAIN 1 -p tcp -m multiport --dports 80,443 \
-        -m connbytes --connbytes-dir original --connbytes-mode packets --connbytes 1:6 \
+        -m connbytes --connbytes-dir original --connbytes-mode packets --connbytes 1:12 \
         -j NFQUEUE $QUEUE_TARGET 2>/dev/null ||
         ip6tables -t mangle -I $CHAIN 1 -p tcp -m multiport --dports 80,443 -j NFQUEUE $QUEUE_TARGET
 
@@ -241,15 +234,7 @@ setup_queue_rules() {
         for iface in $DOWNSTREAM_IFACES; do
             $ipt -t mangle -A $WAN_CHAIN -o "$iface" -j RETURN
         done
-        # Decoy packets (TCP at FAKE_SKIP) must not be queued: they would
-        # leave after the real handshake they are meant to precede.
-        if [ -n "$FAKE_SKIP" ]; then
-            if [ "$ipt" = iptables ]; then
-                $ipt -t mangle -A $WAN_CHAIN -p tcp -m ttl --ttl-eq "$FAKE_SKIP" -j RETURN
-            else
-                $ipt -t mangle -A $WAN_CHAIN -p tcp -m hl --hl-eq "$FAKE_SKIP" -j RETURN 2>/dev/null
-            fi
-        fi
+        $ipt -t mangle -A $WAN_CHAIN -m mark --mark 0x40000000/0xffe00000 -j RETURN
         $ipt -t mangle -A $WAN_CHAIN -j $CHAIN
         $ipt -t mangle -C POSTROUTING -j $WAN_CHAIN 2>/dev/null ||
             $ipt -t mangle -A POSTROUTING -j $WAN_CHAIN
@@ -386,9 +371,8 @@ CONF_STAMP="$MODDIR/.config_applied"
             : > "$CONF_STAMP"
             old_ttl="$TTL"
             old_queue="$QUEUE"
-            old_fake="$FAKE_SKIP"
             read_net_settings
-            if [ "$TTL" != "$old_ttl" ] || [ "$QUEUE" != "$old_queue" ] || [ "$FAKE_SKIP" != "$old_fake" ]; then
+            if [ "$TTL" != "$old_ttl" ] || [ "$QUEUE" != "$old_queue" ]; then
                 apply_default_ttl
                 setup_queue_rules
             fi

@@ -5,11 +5,13 @@ package nfqueue
 import (
 	"encoding/binary"
 	"errors"
+	"slices"
 	"sync/atomic"
 	"syscall"
 
 	"github.com/maozdemir/GKI-Tether-Shield/internal/config"
 	"github.com/maozdemir/GKI-Tether-Shield/internal/logging"
+	"github.com/maozdemir/GKI-Tether-Shield/internal/netif"
 	"github.com/maozdemir/GKI-Tether-Shield/internal/stats"
 )
 
@@ -64,6 +66,15 @@ func OpenRawSockets() RawSockets {
 		raw.v6 = fd
 	} else {
 		logging.Logf("IPv6 raw socket unavailable, TCP splitting disabled for IPv6: %v", err)
+	}
+	// Without the mark injected packets come back through the queue.
+	for _, fd := range []int{raw.v4, raw.v6} {
+		if fd < 0 {
+			continue
+		}
+		if err := syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_MARK, netif.InjectMark); err != nil {
+			logging.Logf("mark raw socket: %v", err)
+		}
 	}
 	return raw
 }
@@ -192,36 +203,40 @@ func sealTCP(seg []byte, ipHdr int, finish func(seg []byte) (src, dst []byte)) {
 	binary.BigEndian.PutUint16(seg[ipHdr+16:ipHdr+18], tcpChecksum(src, dst, seg[ipHdr:]))
 }
 
-// splitTCP builds the two segments of packet, split pos bytes into its TCP
-// payload. ipHdr is the IP header length; finish fixes up the IP header
-// (length, TTL / hop limit, checksum) of a segment and returns the
-// pseudo-header source and destination addresses for the TCP checksum.
-func splitTCP(packet []byte, ipHdr, tcphl, pos int,
-	finish func(seg []byte) (src, dst []byte)) (seg1, seg2 []byte, ok bool) {
+// splitTCP cuts packet's TCP payload at the ascending offsets in cuts. ipHdr
+// is the IP header length; finish fixes up the IP header (length, TTL / hop
+// limit, checksum) of a segment and returns the pseudo-header source and
+// destination addresses for the TCP checksum.
+func splitTCP(packet []byte, ipHdr, tcphl int, cuts []int,
+	finish func(seg []byte) (src, dst []byte)) (segs [][]byte, ok bool) {
 	headerLen := ipHdr + tcphl
 	dataLen := len(packet) - headerLen
-	if pos <= 0 || pos >= dataLen {
-		return nil, nil, false
+	if len(cuts) == 0 {
+		return nil, false
 	}
 	origSeq := binary.BigEndian.Uint32(packet[ipHdr+4 : ipHdr+8])
-
-	build := func(from, to int, seq uint32) []byte {
+	from := 0
+	for _, to := range append(slices.Clip(cuts), dataLen) {
+		if to <= from || to > dataLen {
+			return nil, false
+		}
 		seg := make([]byte, headerLen+to-from)
 		copy(seg, packet[:headerLen])
 		copy(seg[headerLen:], packet[headerLen+from:headerLen+to])
-		binary.BigEndian.PutUint32(seg[ipHdr+4:ipHdr+8], seq)
+		binary.BigEndian.PutUint32(seg[ipHdr+4:ipHdr+8], origSeq+uint32(from))
 		sealTCP(seg, ipHdr, finish)
-		return seg
+		segs = append(segs, seg)
+		from = to
 	}
-	return build(0, pos, origSeq), build(pos, dataLen, origSeq+uint32(pos)), true
+	return segs, true
 }
 
-func buildSplitIPv4TCP(packet []byte, pos int, ttl uint8) (seg1, seg2 []byte, ok bool) {
+func buildSplitIPv4TCP(packet []byte, cuts []int, ttl uint8) (segs [][]byte, ok bool) {
 	ihl, tcphl, ok := ipv4TCPHeaderLens(packet)
 	if !ok {
-		return nil, nil, false
+		return nil, false
 	}
-	return splitTCP(packet, ihl, tcphl, pos, finishIPv4(ihl, ttl))
+	return splitTCP(packet, ihl, tcphl, cuts, finishIPv4(ihl, ttl))
 }
 
 // finishIPv4 returns the IP header fix-up for a packet built from another.
@@ -244,12 +259,12 @@ func finishIPv6(hopLimit uint8) func(seg []byte) (src, dst []byte) {
 	}
 }
 
-func buildSplitIPv6TCP(packet []byte, pos int, hopLimit uint8) (seg1, seg2 []byte, ok bool) {
+func buildSplitIPv6TCP(packet []byte, cuts []int, hopLimit uint8) (segs [][]byte, ok bool) {
 	tcphl, ok := ipv6TCPHeaderLen(packet)
 	if !ok {
-		return nil, nil, false
+		return nil, false
 	}
-	return splitTCP(packet, ipv6HeaderLen, tcphl, pos, finishIPv6(hopLimit))
+	return splitTCP(packet, ipv6HeaderLen, tcphl, cuts, finishIPv6(hopLimit))
 }
 
 // processPacket decides the verdict for one queued packet and, for web
@@ -267,10 +282,7 @@ func processPacket(payload []byte, raw rawSender, c *config.Config) (verdict uin
 }
 
 func processIPv4(payload []byte, raw rawSender, c *config.Config) (uint32, []byte) {
-	if isQueuedFake(c, payload[9], payload[8]) {
-		return NF_ACCEPT, nil
-	}
-	if c.FakeActive() {
+	if c.FakePacket {
 		sendFakeIPv4(payload, raw, c)
 	}
 	if c.TcpSplit && trySplitIPv4(payload, raw, c) {
@@ -288,10 +300,7 @@ func processIPv4(payload []byte, raw rawSender, c *config.Config) (uint32, []byt
 }
 
 func processIPv6(payload []byte, raw rawSender, c *config.Config) (uint32, []byte) {
-	if isQueuedFake(c, payload[6], payload[7]) {
-		return NF_ACCEPT, nil
-	}
-	if c.FakeActive() {
+	if c.FakePacket {
 		sendFakeIPv6(payload, raw, c)
 	}
 	if c.TcpSplit && trySplitIPv6(payload, raw, c) {
@@ -305,18 +314,28 @@ func processIPv6(payload []byte, raw rawSender, c *config.Config) (uint32, []byt
 	return NF_ACCEPT, payload
 }
 
+// webSegment returns the data of a TCP segment bound for a web port, its
+// sequence number and a key for its connection.
+func webSegment(addrs, tcp []byte, tcphl int) (key string, seq uint32, data []byte, ok bool) {
+	data = tcp[tcphl:]
+	if len(data) == 0 || !isWebPort(binary.BigEndian.Uint16(tcp[2:4])) {
+		return "", 0, nil, false
+	}
+	return string(addrs) + string(tcp[:4]), binary.BigEndian.Uint32(tcp[4:8]), data, true
+}
+
 func trySplitIPv4(payload []byte, raw rawSender, c *config.Config) bool {
 	ihl, tcphl, ok := ipv4TCPHeaderLens(payload)
 	if !ok {
 		return false
 	}
-	data, web := webSplitData(payload[ihl:], tcphl)
-	if !web {
+	key, seq, data, ok := webSegment(payload[12:20], payload[ihl:], tcphl)
+	if !ok {
 		return false
 	}
-	seg1, seg2, ok := buildSplitIPv4TCP(payload, splitPosition(data, c.SplitMode, c.SplitPos), c.TargetTTL)
+	segs, ok := buildSplitIPv4TCP(payload, segmentCuts(key, seq, data, c), c.TargetTTL)
 	dst := [4]byte(payload[16:20])
-	return ok && sendSplit(func(p []byte) error { return raw.send4(p, dst) }, seg1, seg2)
+	return ok && sendSplit(func(p []byte) error { return raw.send4(p, dst) }, segs, c.SplitDisorder)
 }
 
 func trySplitIPv6(payload []byte, raw rawSender, c *config.Config) bool {
@@ -324,23 +343,28 @@ func trySplitIPv6(payload []byte, raw rawSender, c *config.Config) bool {
 	if !ok {
 		return false
 	}
-	data, web := webSplitData(payload[ipv6HeaderLen:], tcphl)
-	if !web {
+	key, seq, data, ok := webSegment(payload[8:40], payload[ipv6HeaderLen:], tcphl)
+	if !ok {
 		return false
 	}
-	seg1, seg2, ok := buildSplitIPv6TCP(payload, splitPosition(data, c.SplitMode, c.SplitPos), c.TargetTTL)
+	segs, ok := buildSplitIPv6TCP(payload, segmentCuts(key, seq, data, c), c.TargetTTL)
 	dst := [16]byte(payload[24:40])
-	return ok && sendSplit(func(p []byte) error { return raw.send6(p, dst) }, seg1, seg2)
+	return ok && sendSplit(func(p []byte) error { return raw.send6(p, dst) }, segs, c.SplitDisorder)
 }
 
-// sendSplit sends both segments. If the first fails nothing was sent and the
-// original packet is accepted instead; a failure after it is harmless since
-// TCP retransmits the missing part.
-func sendSplit(send func([]byte) error, seg1, seg2 []byte) bool {
-	if err := send(seg1); err != nil {
+// sendSplit sends the segments, last first with disorder. If the first send
+// fails nothing was sent and the original packet is accepted instead; a
+// failure after it is harmless since TCP retransmits the missing part.
+func sendSplit(send func([]byte) error, segs [][]byte, disorder bool) bool {
+	if disorder {
+		slices.Reverse(segs)
+	}
+	if err := send(segs[0]); err != nil {
 		return false
 	}
-	_ = send(seg2)
+	for _, seg := range segs[1:] {
+		_ = send(seg)
+	}
 	atomic.AddUint64(&stats.TCPSplitPkts, 1)
 	atomic.AddUint64(&stats.TTLModified, 1)
 	return true

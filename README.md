@@ -86,7 +86,7 @@ Lastly, legacy userspace daemons ran a single-threaded queue and modified payloa
 - Splits the first data segment **inside the server name** (TLS SNI / HTTP Host) using raw socket injection, so no single packet carries the full name; falls back to a fixed byte position (`SPLIT_MODE=fixed`). Works over IPv4 and IPv6.
 - **Large TLS hellos:** a hello spread over several packets (post-quantum key shares) is followed, so the name is cut even when it arrives in a later packet. Packets are never held back.
 - **Custom cuts and disorder:** `SPLIT_MODE=custom` cuts at every `SPLIT_CUTS` position (byte numbers or `sni`, `midsni`, `endsni` with offsets); `SPLIT_DISORDER=1` sends the pieces last first.
-- Optionally sends a **fake packet** before each web handshake (`FAKE_PACKET`, off by default; zapret's `--dpi-desync=fake`): a copy carrying a host name of your choice (`FAKE_SNI`). `FAKE_FOOLING` picks what keeps the website from accepting it: `ttl` (expires on the way, `FAKE_TTL`), `badseq`, `badsum` or `md5sig` (not every server rejects it, so combine it with `ttl`). Works with splitting on or off.
+- Optionally sends a **fake packet** before each web handshake (`FAKE_PACKET`, off by default; zapret's `--dpi-desync=fake`): a copy carrying a host name of your choice (`FAKE_SNI`). `FAKE_FOOLING` picks what keeps the website from accepting it: `ttl` (expires on the way, `FAKE_TTL`), `badseq`, `badsum` or `md5sig` (not every server rejects it). The default is `ttl,md5sig`, so a TTL set too high is still caught by many servers. Works with splitting on or off.
 - Optionally rejects HTTP/3 (QUIC, UDP 443) so browsers fall back to TCP, where splitting applies (`BLOCK_QUIC`, off by default).
 - Evades SNI-based DPI middleboxes and domain filtering for all tethered clients (Windows, macOS, iOS, Android, Linux, consoles).
 - **Isolated to Web Ports (80, 443, 8080, 8443):** non-web protocols (BitTorrent, gaming UDP, custom ports) are never split, preventing protocol corruption.
@@ -196,7 +196,7 @@ FAKE_PACKET=0
 FAKE_TTL=2
 # Host name the decoy carries (TLS SNI / HTTP Host)
 FAKE_SNI=www.google.com
-FAKE_FOOLING=ttl
+FAKE_FOOLING=ttl,md5sig
 # First of 4 consecutive NFQUEUE numbers (6464-6467); change only on conflicts
 QUEUE_NUM=6464
 
@@ -342,6 +342,10 @@ The embedded DNS proxy falls back to standard UDP resolution via <code>1.1.1.1:5
 All Generic Kernel Image (GKI) kernels (5.4, 5.10, 5.15, 6.1, 6.6, 6.12+) running Android 12, 13, 14, 15, and 16. Non-GKI kernels work too if they provide Netfilter Queues (<code>CONFIG_NETFILTER_NETLINK_QUEUE</code>, the <code>NFQUEUE</code> target) and the <code>ttl</code>/<code>hl</code> matches (<code>CONFIG_NETFILTER_XT_MATCH_HL</code>). The eBPF engine additionally needs BPF tc classifiers (<code>CONFIG_NET_CLS_BPF</code>, <code>CONFIG_NET_SCH_INGRESS</code>), which every GKI kernel has because Android itself relies on them.
 </p>
 </details>
+
+---
+
+The dashboard, the installer messages and the companion app are in Turkish when the phone's language is Turkish, and in English otherwise.
 
 ---
 

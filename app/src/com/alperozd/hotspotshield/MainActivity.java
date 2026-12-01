@@ -58,7 +58,7 @@ public class MainActivity extends Activity {
 
         token = getIntent().getStringExtra(EXTRA_TOKEN);
         if (token == null || token.isEmpty()) {
-            showMessage("Open Hotspot Shield from the Action button in Magisk, KernelSU or APatch.");
+            showMessage(getString(R.string.open_from_action));
             return;
         }
 
@@ -91,8 +91,7 @@ public class MainActivity extends Activity {
                 }
             }, RETRY_DELAY_MS);
         } else {
-            showMessage("The Hotspot Shield service is not responding.\n"
-                    + "Reopen it from your root manager's Action button.");
+            showMessage(getString(R.string.service_not_responding));
         }
     }
 

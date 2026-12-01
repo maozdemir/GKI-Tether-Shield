@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="open_from_action">Hotspot Shield\'i Magisk, KernelSU veya APatch içindeki Action düğmesinden açın.</string>
+    <string name="service_not_responding">Hotspot Shield servisi yanıt vermiyor.\nRoot yöneticinizdeki Action düğmesinden yeniden açın.</string>
+</resources>

@@ -151,6 +151,8 @@
     .switch:checked::after { transform: translateX(20px); }
     .switch:disabled { cursor: not-allowed; }
     .seg { display: inline-flex; border: 1px solid var(--rule); border-radius: 10px; overflow: hidden; }
+    /* Three choices are too wide to sit beside their label on a phone. */
+    #optSplitMode .seg { grid-column: 1 / -1; justify-self: start; }
     .seg input { position: absolute; opacity: 0; pointer-events: none; }
     .seg label { padding: 10px 14px; min-height: 44px; font: 600 15px/1.5 var(--text); cursor: pointer; background: var(--field); }
     .seg input:checked + label { background: var(--ink); color: var(--sheet); }
@@ -245,11 +247,15 @@
           <div class="seg" role="radiogroup" aria-labelledby="splitModeLabel">
             <input type="radio" name="splitMode" id="splitAuto" value="auto"><label for="splitAuto">In the name</label>
             <input type="radio" name="splitMode" id="splitFixed" value="fixed"><label for="splitFixed">Fixed byte</label>
+            <input type="radio" name="splitMode" id="splitCustom" value="custom"><label for="splitCustom">Custom</label>
           </div>
-          <span class="hint">Leave this on “In the name” unless a website has problems.</span><details class="more"><summary>What it does</summary><p>This chooses where the first message gets broken in two.</p><p><b>In the name</b> (recommended) breaks it right in the middle of the website's name, which hides the name best.</p><p><b>Fixed byte</b> always breaks it at the same spot, set by the number below. Only try this if some website or app stops working with the recommended choice.</p></details></div>
+          <span class="hint">Leave this on “In the name” unless a website has problems.</span><details class="more"><summary>What it does</summary><p>This chooses where the first message gets broken in two.</p><p><b>In the name</b> (recommended) breaks it right in the middle of the website's name, which hides the name best.</p><p><b>Fixed byte</b> always breaks it at the same spot, set by the number below. Only try this if some website or app stops working with the recommended choice.</p><p><b>Custom</b> breaks it at every spot you list under “Split cuts”.</p></details></div>
+        <div class="opt" id="optSplitCuts"><label for="splitCuts">Split cuts</label><input type="text" id="splitCuts" maxlength="120" autocomplete="off" autocapitalize="none" spellcheck="false"><span class="hint">Used with “Custom”. For example: 1,midsni</span><span class="err" id="cutsErr" hidden>List up to 8 spots: a number, or sni, midsni, endsni (with + or - up to 999).</span><details class="more"><summary>What it does</summary><p>A list of spots, separated by commas, where the first message is broken into pieces.</p><p>A number counts characters from the start. <b>sni</b>, <b>midsni</b> and <b>endsni</b> mean the start, middle and end of the website's name, and you can add or subtract from them, as in <b>endsni-2</b>.</p></details></div>
+        <div class="opt" id="optDisorder"><label for="disorderToggle">Disorder</label><input type="checkbox" role="switch" class="switch" id="disorderToggle"><span class="hint">Sends the pieces last one first.</span><details class="more"><summary>What it does</summary><p>The pieces of the first message are sent in reverse order. The website puts them back in the right order; some carrier filters can't.</p><p>Off by default. Try it if splitting alone isn't enough.</p></details></div>
         <div class="opt" id="optSplitPos"><label for="splitPos" id="splitPosLabel">Fallback split byte</label><input type="number" id="splitPos" min="1" max="99" inputmode="numeric"><span class="hint" id="splitPosHint">Only a backup. Leave it at 2.</span><span class="err" id="posErr" hidden>Enter a number from 1 to 99.</span><details class="more"><summary>What it does</summary><p>The spot where the first message is broken, counted in characters from its start.</p><p>With “Fixed byte” this spot is always used. With “In the name” it's only a backup, for the rare times the website's name can't be found in the message.</p><p>Leave it at 2. Small numbers (1 to 5) work best. You only need to change it when troubleshooting.</p></details></div>
         <div class="opt"><label for="fakeToggle">Fake packet</label><input type="checkbox" role="switch" class="switch" id="fakeToggle"><span class="hint">Sends a decoy first message to fool your carrier's filter. Off by default.</span><details class="more"><summary>What it does</summary><p>Some carriers can read the website's name even when the first message is broken in two.</p><p>With this on, the shield first sends a decoy message naming the website in “Fake SNI” below. It is made to live just long enough to pass your carrier's filter and disappear before it reaches the website, so the filter judges the connection by the decoy.</p><p>It may not help on your carrier, and a wrong number below can stop websites from loading. If that happens, change the number or turn this off.</p></details></div>
-        <div class="opt" id="optFakeTtl"><label for="fakeTTL">Fake TTL</label><input type="number" id="fakeTTL" min="1" max="32" inputmode="numeric"><span class="hint">How far the decoy travels. Depends on your carrier; start with 2.</span><span class="err" id="fakeErr" hidden>Enter a number from 1 to 32 that differs from the target TTL.</span><details class="more"><summary>What it does</summary><p>Every message carries a number that goes down by one at each stop on its way. At zero it is thrown away.</p><p>The decoy needs a number big enough to reach your carrier's filter but too small to reach the website. Try 2, then 3, 4 and so on until blocked sites load.</p></details></div>
+        <div class="opt" id="optFooling"><label for="fakeFooling">Fake fooling</label><select id="fakeFooling"><option value="ttl">TTL</option><option value="badseq">Bad sequence</option><option value="badsum">Bad checksum</option><option value="md5sig">MD5 option</option><option value="ttl,md5sig">TTL + MD5</option></select><span class="hint" id="foolingHint">How the website is kept from taking the decoy.</span><details class="more"><summary>What it does</summary><p>The decoy must fool your carrier but never be accepted by the website.</p><p><b>TTL</b> makes it disappear on the way (set below). <b>Bad sequence</b> and <b>Bad checksum</b> make the website throw it away. <b>MD5 option</b> only works with some websites and can stop others from loading, so prefer <b>TTL + MD5</b>.</p><p>Which one gets through depends on your carrier. Start with TTL, then try the others.</p></details></div>
+        <div class="opt" id="optFakeTtl"><label for="fakeTTL">Fake TTL</label><input type="number" id="fakeTTL" min="1" max="32" inputmode="numeric"><span class="hint">How far the decoy travels. Depends on your carrier; start with 2.</span><span class="err" id="fakeErr" hidden>Enter a number from 1 to 32.</span><details class="more"><summary>What it does</summary><p>Every message carries a number that goes down by one at each stop on its way. At zero it is thrown away.</p><p>The decoy needs a number big enough to reach your carrier's filter but too small to reach the website. Try 2, then 3, 4 and so on until blocked sites load.</p></details></div>
         <div class="opt" id="optFakeSni"><label for="fakeSNI">Fake SNI</label><input type="text" id="fakeSNI" maxlength="253" inputmode="url" autocomplete="off" autocapitalize="none" spellcheck="false"><span class="hint">The website name the decoy shows your carrier.</span><span class="err" id="sniErr" hidden>Enter a website name such as www.google.com.</span><details class="more"><summary>What it does</summary><p>The decoy message names this website instead of the one you are really visiting, so your carrier's filter sees this name.</p><p>Pick a popular website that your carrier does not block or slow down. If unsure, leave www.google.com.</p></details></div>
         <div class="opt" id="optQuic"><label for="quicToggle">Block HTTP/3 (QUIC)</label><input type="checkbox" role="switch" class="switch" id="quicToggle"><span class="hint" id="quicHint">Off by default. Turn on only if websites are still slowed down.</span><details class="more"><summary>What it does</summary><p>Many apps and browsers, such as YouTube and Chrome, also use a newer way of connecting called HTTP/3 (or QUIC). The shield can't break up its first message, so your carrier can still read the website's name in it.</p><p>Turning this on blocks that newer way. Apps notice right away and switch back to the regular way, which the shield can hide. This applies to the phone's own apps too.</p><p>The catch: HTTP/3 is often a little faster on mobile data, and a few apps or games may not work properly without it. So keep it off, and turn it on only if your carrier still slows down sites like YouTube with splitting on.</p></details></div>
 
@@ -469,7 +475,7 @@
 
       const split = !!d.tcp_split_enabled;
       setPlanRow('rowSplit', split ? 'on' : 'off', split ? fmt(d.tcp_split_packets) : 'Not included',
-        split ? 'TLS and HTTP handshakes split before they leave' : 'Splitting is off');
+        split ? 'TLS and HTTP handshakes split before they leave' + (d.split_disorder ? ', in reverse order' : '') : 'Splitting is off');
 
       const now = Date.parse(d.updated_at) / 1000 || Date.now() / 1000;
       const recentFallback = d.doh_enabled && d.dns_last_fallback > 0 && now - d.dns_last_fallback < FALLBACK_RECENT_SECONDS;
@@ -492,7 +498,8 @@
 
       const fake = !!d.fake_packet_enabled;
       setPlanRow('rowFake', fake ? 'on' : 'off', fake ? fmt(d.fake_packets) : 'Not included',
-        fake ? 'Decoys name ' + d.fake_sni + ', TTL ' + d.fake_ttl : 'No decoy handshakes are sent');
+        fake ? 'Decoys name ' + d.fake_sni + ' · ' + d.fake_fooling +
+          (String(d.fake_fooling).includes('ttl') ? ' ' + d.fake_ttl : '') : 'No decoy handshakes are sent');
 
       const quic = split && !!d.block_quic;
       setPlanRow('rowQuic', quic ? 'on' : 'off', quic ? 'On' : 'Not included',
@@ -574,10 +581,10 @@
 
     // --- Settings ---
     const SWITCHES = {
-      TCP_SPLIT: 'tcpSplitToggle', FAKE_PACKET: 'fakeToggle', BLOCK_QUIC: 'quicToggle', DOH_ENABLED: 'dohToggle',
+      TCP_SPLIT: 'tcpSplitToggle', FAKE_PACKET: 'fakeToggle', SPLIT_DISORDER: 'disorderToggle', BLOCK_QUIC: 'quicToggle', DOH_ENABLED: 'dohToggle',
       BUFFERBLOAT_QOS: 'qosToggle', WIFI_POWER_SAVE_LOCK: 'batteryGuardToggle', TCP_LOW_LATENCY: 'lowLatencyToggle'
     };
-    const DEFAULT_OFF = new Set(['BLOCK_QUIC', 'FAKE_PACKET']);
+    const DEFAULT_OFF = new Set(['BLOCK_QUIC', 'FAKE_PACKET', 'SPLIT_DISORDER']);
     const isOn = (v) => v === true || v === '1' || v === 'true';
     let savedBody = null;
 
@@ -587,7 +594,9 @@
         SPLIT_POS: Number($('splitPos').value),
         FAKE_TTL: Number($('fakeTTL').value),
         FAKE_SNI: $('fakeSNI').value.trim(),
-        SPLIT_MODE: $('splitFixed').checked ? 'fixed' : 'auto',
+        SPLIT_MODE: $('splitCustom').checked ? 'custom' : $('splitFixed').checked ? 'fixed' : 'auto',
+        SPLIT_CUTS: $('splitCuts').value.trim(),
+        FAKE_FOOLING: $('fakeFooling').value,
         TTL_ENGINE: $('engineEbpf').checked ? 'ebpf' : 'nfqueue',
         DOH_PROVIDER: $('dohProvider').value
       };
@@ -605,7 +614,7 @@
       $('ttlErr').hidden = ttlOk;
       $('posErr').hidden = posOk;
       const fake = Number($('fakeTTL').value);
-      const fakeOk = !$('fakeToggle').checked || (Number.isInteger(fake) && fake >= 1 && fake <= 32 && fake !== ttl);
+      const fakeOk = Number.isInteger(fake) && fake >= 1 && fake <= 32;
       $('fakeTTL').setAttribute('aria-invalid', String(!fakeOk));
       $('fakeErr').hidden = fakeOk;
       // Mirrors parseHostName in the daemon. Checked even with fake packets
@@ -616,7 +625,13 @@
         labels.every((l) => /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(l));
       $('fakeSNI').setAttribute('aria-invalid', String(!sniOk));
       $('sniErr').hidden = sniOk;
-      return ttlOk && posOk && fakeOk && sniOk;
+      // Mirrors ParseCuts in the daemon.
+      const cuts = $('splitCuts').value.toLowerCase().split(',').map((p) => p.trim());
+      const cutsOk = cuts.length <= 8 && cuts.every((p) => /^(sni|midsni|endsni)([+-]\d{1,3})?$/.test(p) ||
+        (/^\d{1,5}$/.test(p) && Number(p) >= 1 && Number(p) <= 65535));
+      $('splitCuts').setAttribute('aria-invalid', String(!cutsOk));
+      $('cutsErr').hidden = cutsOk;
+      return ttlOk && posOk && fakeOk && sniOk && cutsOk;
     }
 
     function syncIncluded() {
@@ -631,13 +646,25 @@
       const split = $('tcpSplitToggle').checked;
       for (const id of ['optSplitMode', 'optSplitPos', 'optQuic']) $(id).setAttribute('aria-disabled', String(!split));
       $('quicToggle').disabled = !split;
-      $('splitAuto').disabled = $('splitFixed').disabled = $('splitPos').disabled = !split;
+      $('splitAuto').disabled = $('splitFixed').disabled = $('splitCustom').disabled = $('splitPos').disabled = !split;
+      $('disorderToggle').disabled = !split;
+      const custom = split && $('splitCustom').checked;
+      $('splitCuts').disabled = !custom;
+      $('optSplitCuts').setAttribute('aria-disabled', String(!custom));
+      $('optDisorder').setAttribute('aria-disabled', String(!split));
       $('quicHint').textContent = split ? 'Off by default. Turn on only if websites are still slowed down.' : 'Only works while “Split TLS and HTTP handshakes” is on.';
       const fixed = $('splitFixed').checked;
       $('splitPosLabel').textContent = fixed ? 'Split byte' : 'Fallback split byte';
       $('splitPosHint').textContent = fixed ? 'Every first message is broken at this spot. 2 works for most people.' : 'Only a backup. Leave it at 2.';
-      $('optFakeTtl').setAttribute('aria-disabled', String(!$('fakeToggle').checked));
-      $('fakeTTL').disabled = !$('fakeToggle').checked;
+      const faking = $('fakeToggle').checked;
+      const byTtl = faking && $('fakeFooling').value.split(',').includes('ttl');
+      $('optFooling').setAttribute('aria-disabled', String(!faking));
+      $('fakeFooling').disabled = !faking;
+      $('optFakeTtl').setAttribute('aria-disabled', String(!byTtl));
+      $('fakeTTL').disabled = !byTtl;
+      const md5Only = $('fakeFooling').value === 'md5sig';
+      $('foolingHint').textContent = md5Only ? 'MD5 alone can stop some websites from loading.' : 'How the website is kept from taking the decoy.';
+      if (md5Only) $('foolingHint').dataset.tone = 'warn'; else delete $('foolingHint').dataset.tone;
       $('optFakeSni').setAttribute('aria-disabled', String(!$('fakeToggle').checked));
       $('fakeSNI').disabled = !$('fakeToggle').checked;
       $('optProvider').setAttribute('aria-disabled', String(!$('dohToggle').checked));
@@ -670,7 +697,12 @@
         $('splitPos').value = cfg.SPLIT_POS || 2;
         $('fakeTTL').value = cfg.FAKE_TTL || 2;
         $('fakeSNI').value = cfg.FAKE_SNI || 'www.google.com';
-        (cfg.SPLIT_MODE === 'fixed' ? $('splitFixed') : $('splitAuto')).checked = true;
+        ({ fixed: $('splitFixed'), custom: $('splitCustom') }[cfg.SPLIT_MODE] || $('splitAuto')).checked = true;
+        $('splitCuts').value = cfg.SPLIT_CUTS || '1,midsni';
+        const fooling = cfg.FAKE_FOOLING || 'ttl';
+        // config.conf may hold a combination the list doesn't offer: keep it.
+        if (![...$('fakeFooling').options].some((o) => o.value === fooling)) $('fakeFooling').add(new Option(fooling, fooling));
+        $('fakeFooling').value = fooling;
         (cfg.TTL_ENGINE === 'ebpf' ? $('engineEbpf') : $('engineNfq')).checked = true;
         if (cfg.DOH_PROVIDER) $('dohProvider').value = cfg.DOH_PROVIDER;
         for (const [key, id] of Object.entries(SWITCHES)) {

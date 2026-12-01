@@ -84,11 +84,13 @@ Lastly, legacy userspace daemons ran a single-threaded queue and modified payloa
 ### 2. 🛡️ GoodbyeDPI / Zapret TLS ClientHello TCP Segmentation
 - Inspects initial HTTPS TLS ClientHello (SNI) and HTTP cleartext requests.
 - Splits the first data segment **inside the server name** (TLS SNI / HTTP Host) using raw socket injection, so no single packet carries the full name; falls back to a fixed byte position (`SPLIT_MODE=fixed`). Works over IPv4 and IPv6.
-- Optionally sends a **fake packet** before each web handshake (`FAKE_PACKET`, off by default; zapret's `--dpi-desync=fake`): a copy carrying a host name of your choice as its SNI / Host (`FAKE_SNI`, default `www.google.com`), with a TTL (`FAKE_TTL`) high enough to reach the carrier's filter but too low to reach the website. Works with splitting on or off.
+- **Large TLS hellos:** a hello spread over several packets (post-quantum key shares) is followed, so the name is cut even when it arrives in a later packet. Packets are never held back.
+- **Custom cuts and disorder:** `SPLIT_MODE=custom` cuts at every `SPLIT_CUTS` position (byte numbers or `sni`, `midsni`, `endsni` with offsets); `SPLIT_DISORDER=1` sends the pieces last first.
+- Optionally sends a **fake packet** before each web handshake (`FAKE_PACKET`, off by default; zapret's `--dpi-desync=fake`): a copy carrying a host name of your choice (`FAKE_SNI`). `FAKE_FOOLING` picks what keeps the website from accepting it: `ttl` (expires on the way, `FAKE_TTL`), `badseq`, `badsum` or `md5sig` (not every server rejects it, so combine it with `ttl`). Works with splitting on or off.
 - Optionally rejects HTTP/3 (QUIC, UDP 443) so browsers fall back to TCP, where splitting applies (`BLOCK_QUIC`, off by default).
 - Evades SNI-based DPI middleboxes and domain filtering for all tethered clients (Windows, macOS, iOS, Android, Linux, consoles).
 - **Isolated to Web Ports (80, 443, 8080, 8443):** non-web protocols (BitTorrent, gaming UDP, custom ports) are never split, preventing protocol corruption.
-- Only the first 6 packets of each web connection are inspected (`connbytes`), so streaming and downloads skip DPI processing.
+- Only the first 12 packets of each web connection are inspected (`connbytes`), so streaming and downloads skip DPI processing.
 
 ### 3. 🔒 Transparent Encrypted DNS-over-HTTPS (DoH Proxy)
 - Transparently intercepts unencrypted UDP & TCP port 53 queries from tethered devices, over IPv4 and IPv6.
@@ -180,17 +182,21 @@ TTL_ENGINE=nfqueue
 # DPI Evasion / TCP Segmentation (Zapret / GoodbyeDPI mode)
 TCP_SPLIT=1
 SPLIT_POS=2
-# Split inside the TLS SNI / HTTP Host name (auto) or always at SPLIT_POS (fixed)
+# Split inside the TLS SNI / HTTP Host name (auto), at SPLIT_POS (fixed) or at SPLIT_CUTS (custom)
 SPLIT_MODE=auto
+SPLIT_CUTS=1,midsni
+# Send the pieces in reverse order
+SPLIT_DISORDER=0
 # Reject HTTP/3 (QUIC, UDP 443) so browsers fall back to TCP, where splitting applies
 BLOCK_QUIC=0
-# Send a decoy handshake before the real one, with a TTL that expires between
-# the carrier's filter and the website. The right FAKE_TTL (1-32) depends on the
-# carrier: too low does nothing, too high breaks connections.
+# Send a decoy handshake before the real one that the website never accepts.
+# FAKE_FOOLING: ttl, badseq, badsum, md5sig (comma-separated). FAKE_TTL (1-32)
+# depends on the carrier: too low does nothing, too high breaks connections.
 FAKE_PACKET=0
 FAKE_TTL=2
 # Host name the decoy carries (TLS SNI / HTTP Host)
 FAKE_SNI=www.google.com
+FAKE_FOOLING=ttl
 # First of 4 consecutive NFQUEUE numbers (6464-6467); change only on conflicts
 QUEUE_NUM=6464
 

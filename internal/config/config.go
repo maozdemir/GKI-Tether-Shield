@@ -96,7 +96,7 @@ var Default = Config{
 	FakePacket:        false,
 	FakeTTL:           2,
 	FakeSNI:           "www.google.com",
-	FakeFooling:       FoolTTL,
+	FakeFooling:       FoolTTL + "," + FoolMD5Sig,
 	BufferbloatQoS:    true,
 	WifiPowerSaveLock: true,
 	TcpLowLatency:     true,

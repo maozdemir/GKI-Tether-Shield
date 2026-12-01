@@ -308,7 +308,7 @@ func TestParseCuts(t *testing.T) {
 }
 
 func TestFakeFoolingSetting(t *testing.T) {
-	if Default.FakeFooling != "ttl" {
+	if Default.FakeFooling != "ttl,md5sig" {
 		t.Fatalf("default fooling %q", Default.FakeFooling)
 	}
 	for in, want := range map[string]string{"badseq": "badseq", " TTL, md5sig ": "ttl,md5sig", "badsum,badsum": "badsum"} {
@@ -325,5 +325,13 @@ func TestFakeFoolingSetting(t *testing.T) {
 		if _, err := ApplyUpdate(Default, map[string]any{"FAKE_FOOLING": bad}); err == nil {
 			t.Errorf("API accepted %q", bad)
 		}
+	}
+}
+
+// The config.conf a fresh install ships must set every key to what the daemon
+// would use on its own: starting from a zero Config catches missing keys.
+func TestShippedConfigMatchesDefaults(t *testing.T) {
+	if got := LoadFile("../../config.conf", Config{}); got != Default {
+		t.Fatalf("config.conf:\n%+v\ndefaults:\n%+v", got, Default)
 	}
 }

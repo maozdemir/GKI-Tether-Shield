@@ -17,7 +17,7 @@ const realName = "blocked.example.com"
 
 func fakeConfig() config.Config {
 	c := config.Default
-	c.FakePacket, c.FakeTTL = true, 3
+	c.FakePacket, c.FakeTTL, c.FakeFooling = true, 3, config.FoolTTL
 	return c
 }
 

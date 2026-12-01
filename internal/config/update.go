@@ -34,7 +34,6 @@ func ApplyUpdate(base Config, update map[string]any) (Config, error) {
 		"TCP_SPLIT":            &next.TcpSplit,
 		"BLOCK_QUIC":           &next.BlockQUIC,
 		"BUFFERBLOAT_QOS":      &next.BufferbloatQoS,
-		"QOS_AUTORATE":         &next.QosAutorate,
 		"WIFI_POWER_SAVE_LOCK": &next.WifiPowerSaveLock,
 		"TCP_LOW_LATENCY":      &next.TcpLowLatency,
 		"DOH_ENABLED":          &next.DohEnabled,

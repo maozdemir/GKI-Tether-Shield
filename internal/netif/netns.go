@@ -1,7 +1,7 @@
 //go:build linux
 
-// Package netif holds the interface, network namespace and tc helpers that
-// the TTL engine and the SQM shaper share.
+// Package netif holds the interface, network namespace, tc and probe packet
+// helpers the TTL engine builds on.
 package netif
 
 import (
@@ -91,6 +91,3 @@ func EnsureClsact(n *Netns, l netlink.Link) error {
 	}
 	return nil
 }
-
-// SQMIfbName is the ifb device the SQM shaper redirects downloads into.
-const SQMIfbName = "tshield_ifb"

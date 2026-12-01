@@ -17,7 +17,6 @@ import (
 	"github.com/maozdemir/GKI-Tether-Shield/internal/config"
 	"github.com/maozdemir/GKI-Tether-Shield/internal/logging"
 	"github.com/maozdemir/GKI-Tether-Shield/internal/module"
-	"github.com/maozdemir/GKI-Tether-Shield/internal/sqm"
 	"github.com/maozdemir/GKI-Tether-Shield/internal/stats"
 	"github.com/maozdemir/GKI-Tether-Shield/internal/ttlengine"
 )
@@ -101,7 +100,6 @@ func handleConfigPost(w http.ResponseWriter, r *http.Request, configPath func() 
 	}
 	config.Set(next)
 	ttlengine.Default.Apply(next)
-	sqm.Default.Apply(next)
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write([]byte(`{"status":"ok"}`))
 }
@@ -152,8 +150,6 @@ func StatsHandler(info Info) http.HandlerFunc {
 			"tcp_split_enabled":    c.TcpSplit,
 			"block_quic":           c.BlockQUIC,
 			"bufferbloat_qos":      c.BufferbloatQoS,
-			"qos_autorate":         c.QosAutorate,
-			"sqm":                  sqm.Default.Snapshot(),
 			"doh_enabled":          c.DohEnabled,
 			"doh_provider":         c.DohProvider,
 			"version":              info.Version,

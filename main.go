@@ -15,7 +15,6 @@ import (
 	"github.com/maozdemir/GKI-Tether-Shield/internal/logging"
 	"github.com/maozdemir/GKI-Tether-Shield/internal/module"
 	"github.com/maozdemir/GKI-Tether-Shield/internal/nfqueue"
-	"github.com/maozdemir/GKI-Tether-Shield/internal/sqm"
 	"github.com/maozdemir/GKI-Tether-Shield/internal/ttlengine"
 	"github.com/maozdemir/GKI-Tether-Shield/internal/web"
 )
@@ -70,7 +69,6 @@ func main() {
 	}
 	logging.Logf("NFQUEUE initialized on queues %d-%d", startCfg.QueueNum, startCfg.QueueNum+config.NumQueues-1)
 	ttlengine.Default.Start(*startCfg)
-	sqm.Default.Start(*startCfg)
 
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
@@ -81,7 +79,6 @@ func main() {
 				reloadConfig()
 				continue
 			}
-			sqm.Default.Shutdown()
 			ttlengine.Default.Shutdown()
 			nfqueue.CloseQueues(queues)
 			os.Exit(0)
@@ -109,5 +106,4 @@ func reloadConfig() {
 	next.QueueNum = running
 	config.Set(next)
 	ttlengine.Default.Apply(next)
-	sqm.Default.Apply(next)
 }

@@ -111,8 +111,7 @@ func (a *tcAttacher) sync() error {
 	attachedAny := false
 	for _, l := range links {
 		attrs := l.Attrs()
-		// The SQM ifb carries downloads, not uploads: never fix TTL there.
-		if attrs.Flags&net.FlagUp == 0 || netif.IsDownstream(attrs.Name) || attrs.Name == netif.SQMIfbName {
+		if attrs.Flags&net.FlagUp == 0 || netif.IsDownstream(attrs.Name) {
 			continue
 		}
 		present[attrs.Index] = true

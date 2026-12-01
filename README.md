@@ -84,6 +84,7 @@ Lastly, legacy userspace daemons ran a single-threaded queue and modified payloa
 ### 2. 🛡️ GoodbyeDPI / Zapret TLS ClientHello TCP Segmentation
 - Inspects initial HTTPS TLS ClientHello (SNI) and HTTP cleartext requests.
 - Splits the first data segment **inside the server name** (TLS SNI / HTTP Host) using raw socket injection, so no single packet carries the full name; falls back to a fixed byte position (`SPLIT_MODE=fixed`). Works over IPv4 and IPv6.
+- Optionally sends a **fake packet** before each web handshake (`FAKE_PACKET`, off by default; zapret's `--dpi-desync=fake`): a copy naming `www.google.com`, with a TTL (`FAKE_TTL`) high enough to reach the carrier's filter but too low to reach the website. Works with splitting on or off.
 - Optionally rejects HTTP/3 (QUIC, UDP 443) so browsers fall back to TCP, where splitting applies (`BLOCK_QUIC`, off by default).
 - Evades SNI-based DPI middleboxes and domain filtering for all tethered clients (Windows, macOS, iOS, Android, Linux, consoles).
 - **Isolated to Web Ports (80, 443, 8080, 8443):** non-web protocols (BitTorrent, gaming UDP, custom ports) are never split, preventing protocol corruption.
@@ -183,6 +184,11 @@ SPLIT_POS=2
 SPLIT_MODE=auto
 # Reject HTTP/3 (QUIC, UDP 443) so browsers fall back to TCP, where splitting applies
 BLOCK_QUIC=0
+# Send a decoy handshake before the real one, with a TTL that expires between
+# the carrier's filter and the website. The right FAKE_TTL (1-32) depends on the
+# carrier: too low does nothing, too high breaks connections.
+FAKE_PACKET=0
+FAKE_TTL=2
 # First of 4 consecutive NFQUEUE numbers (6464-6467); change only on conflicts
 QUEUE_NUM=6464
 

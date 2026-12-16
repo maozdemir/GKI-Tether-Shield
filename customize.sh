@@ -8,11 +8,11 @@ LANG_TAG="$(getprop persist.sys.locale)"
 say() { case "$LANG_TAG" in tr|tr-*|tr_*) ui_print "$2" ;; *) ui_print "$1" ;; esac; }
 # --- end language ---
 
+# The root manager already prints the module's name and author (from
+# module.prop) in a title box; only the version is added here.
 VERSION="$(sed -n 's/^version=//p' "$MODPATH/module.prop" | head -n1)"
-ui_print "*****************************************"
-ui_print "*   GKI Tether Shield & TTL/DPI Fixer   *"
-ui_print "*   ${VERSION:-unknown} by maozdemir"
-ui_print "*****************************************"
+say "- Version ${VERSION:-unknown}" \
+    "- Sürüm ${VERSION:-unknown}"
 
 say "- Setting up permissions..." \
     "- İzinler ayarlanıyor..."

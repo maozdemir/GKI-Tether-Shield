@@ -174,12 +174,30 @@ func ipv6TCPHeaderLen(payload []byte) (tcphl int, ok bool) {
 	return tcphl, true
 }
 
+// TCP flags that make a segment unsafe to split or imitate.
+const (
+	tcpFlagFIN = 0x01
+	tcpFlagSYN = 0x02
+	tcpFlagRST = 0x04
+	tcpFlagURG = 0x20
+
+	tcpControlFlags = tcpFlagFIN | tcpFlagSYN | tcpFlagRST | tcpFlagURG
+)
+
+// plainDataSegment reports whether tcp carries only ACK / PSH flags. Every
+// split piece (and a decoy) gets a copy of the header, so a SYN with data
+// (TCP Fast Open) would open the connection once per piece with the data at
+// the wrong sequence number, and a FIN would end it after the first piece.
+func plainDataSegment(tcp []byte) bool {
+	return tcp[13]&tcpControlFlags == 0
+}
+
 // webSplitData returns the TCP payload if it starts a TLS ClientHello or an
 // HTTP request to a web port. Only web ports are considered: P2P protocols
 // carry arbitrary binary data that can look like HTTP/TLS, and splitting them
 // corrupts transfers.
 func webSplitData(tcp []byte, tcphl int) ([]byte, bool) {
-	if !isWebPort(binary.BigEndian.Uint16(tcp[2:4])) {
+	if !isWebPort(binary.BigEndian.Uint16(tcp[2:4])) || !plainDataSegment(tcp) {
 		return nil, false
 	}
 	data := tcp[tcphl:]
@@ -281,6 +299,20 @@ func processPacket(payload []byte, raw rawSender, c *config.Config) (verdict uin
 	return NF_ACCEPT, nil
 }
 
+// Link-scoped control traffic keeps its TTL / hop limit, as in the eBPF
+// program (bpf/ttl.c): 1 is meant to stop at the next hop (MLD, traceroute),
+// and Neighbor Discovery (ICMPv6, hop limit 255) is ignored by routers with
+// any other value. Neither can hide a tethered client.
+const (
+	linkLocalTTL  = 1
+	ndHopLimit    = 255
+	ipProtoICMPv6 = 58
+)
+
+func linkControlIPv6(payload []byte) bool {
+	return payload[7] == linkLocalTTL || (payload[6] == ipProtoICMPv6 && payload[7] == ndHopLimit)
+}
+
 func processIPv4(payload []byte, raw rawSender, c *config.Config) (uint32, []byte) {
 	if c.FakePacket {
 		sendFakeIPv4(payload, raw, c)
@@ -289,7 +321,7 @@ func processIPv4(payload []byte, raw rawSender, c *config.Config) (uint32, []byt
 		return NF_DROP, nil
 	}
 	ihl := int(payload[0]&0x0F) * 4
-	if ihl < ipv4MinHeaderLen || ihl > len(payload) || payload[8] == c.TargetTTL {
+	if ihl < ipv4MinHeaderLen || ihl > len(payload) || payload[8] == c.TargetTTL || payload[8] == linkLocalTTL {
 		return NF_ACCEPT, nil
 	}
 	payload[8] = c.TargetTTL
@@ -306,7 +338,7 @@ func processIPv6(payload []byte, raw rawSender, c *config.Config) (uint32, []byt
 	if c.TcpSplit && trySplitIPv6(payload, raw, c) {
 		return NF_DROP, nil
 	}
-	if payload[7] == c.TargetTTL {
+	if payload[7] == c.TargetTTL || linkControlIPv6(payload) {
 		return NF_ACCEPT, nil
 	}
 	payload[7] = c.TargetTTL // IPv6 has no header checksum
@@ -315,10 +347,11 @@ func processIPv6(payload []byte, raw rawSender, c *config.Config) (uint32, []byt
 }
 
 // webSegment returns the data of a TCP segment bound for a web port, its
-// sequence number and a key for its connection.
+// sequence number and a key for its connection. Segments with control flags
+// (see plainDataSegment) are left alone.
 func webSegment(addrs, tcp []byte, tcphl int) (key string, seq uint32, data []byte, ok bool) {
 	data = tcp[tcphl:]
-	if len(data) == 0 || !isWebPort(binary.BigEndian.Uint16(tcp[2:4])) {
+	if len(data) == 0 || !isWebPort(binary.BigEndian.Uint16(tcp[2:4])) || !plainDataSegment(tcp) {
 		return "", 0, nil, false
 	}
 	return string(addrs) + string(tcp[:4]), binary.BigEndian.Uint32(tcp[4:8]), data, true
@@ -354,7 +387,8 @@ func trySplitIPv6(payload []byte, raw rawSender, c *config.Config) bool {
 
 // sendSplit sends the segments, last first with disorder. If the first send
 // fails nothing was sent and the original packet is accepted instead; a
-// failure after it is harmless since TCP retransmits the missing part.
+// failure after it is counted (SplitSendErrors): TCP retransmits the missing
+// part, but only after a timeout, so the handshake stalls.
 func sendSplit(send func([]byte) error, segs [][]byte, disorder bool) bool {
 	if disorder {
 		slices.Reverse(segs)
@@ -363,7 +397,9 @@ func sendSplit(send func([]byte) error, segs [][]byte, disorder bool) bool {
 		return false
 	}
 	for _, seg := range segs[1:] {
-		_ = send(seg)
+		if err := send(seg); err != nil {
+			atomic.AddUint64(&stats.SplitSendErrors, 1)
+		}
 	}
 	atomic.AddUint64(&stats.TCPSplitPkts, 1)
 	atomic.AddUint64(&stats.TTLModified, 1)

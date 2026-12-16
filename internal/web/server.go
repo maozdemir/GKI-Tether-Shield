@@ -143,6 +143,7 @@ func StatsHandler(info Info) http.HandlerFunc {
 			"ttl_engine_setting":   c.TtlEngine,
 			"ttl_engine_error":     engineErr,
 			"tcp_split_packets":    atomic.LoadUint64(&stats.TCPSplitPkts),
+			"split_send_errors":    atomic.LoadUint64(&stats.SplitSendErrors),
 			"doh_queries":          atomic.LoadUint64(&stats.DoHQueries),
 			"dns_cache_hits":       atomic.LoadUint64(&stats.DNSCacheHits),
 			"dns_fallback_queries": atomic.LoadUint64(&stats.DNSFallbackQueries),

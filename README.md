@@ -109,8 +109,9 @@ Lastly, legacy userspace daemons ran a single-threaded queue and modified payloa
 - **The phone itself (optional, `DOH_LOCAL=1`):** by default only hotspot clients use the proxy; the phone's own apps follow Android's Private DNS, which already encrypts their lookups when set. With Private DNS off or on "Automatic", turn on **Also encrypt this phone's DNS** to send the phone's plain port-53 lookups through the proxy too. VPNs' DNS and Private DNS (port 853) are left alone, and the redirect is removed whenever the daemon isn't running.
 
 ### 4. 🎮 Anti-Bufferbloat Fair Queueing (`fq_codel` QoS)
-- Applies Fair Queueing with Controlled Delay (`fq_codel`) on the hotspot interfaces and the actual uplink (taken from Android's tethering NAT rule) while the hotspot is active, so several clients share the link fairly, and removes it afterwards.
-- Multi-queue links (root `mq`) keep their queues and get `fq_codel` on each one, so the modem's per-queue flow control keeps working.
+- Applies Fair Queueing with Controlled Delay (`fq_codel`) on the hotspot interfaces while the hotspot is active, so several clients share the link fairly, and removes it afterwards.
+- The cellular uplink is left with its own queueing: while the modem waits for an uplink grant its queue stalls for 100 ms or more, which codel takes for congestion, dropping packets that were fine.
+- Multi-queue links (root `mq`) keep their queues and get `fq_codel` on each one, so per-queue flow control keeps working.
 - Dynamically separates latency-sensitive gaming packets (low-payload UDP) from bulk downloads and 4K video streams, preventing ping spikes under heavy load.
 - Optional low-latency TCP sysctls (`tcp_notsent_lowat=16384`, `tcp_slow_start_after_idle=0`, `tcp_autocorking=0`; original values restored when disabled) and an enlarged `nf_conntrack_max=262144`.
 
@@ -277,6 +278,7 @@ Example output:
   "ipv6_packets": 13,
   "ttl_modified": 1284,
   "tcp_split_packets": 312,
+  "split_send_errors": 0,
   "doh_queries": 84,
   "dns_cache_hits": 29,
   "dns_fallback_queries": 0,
@@ -293,7 +295,7 @@ Example output:
   "version_code": 420
 }
 ```
-`ttl_engine` is the engine actually running; it differs from `ttl_engine_setting` only when eBPF was refused, and `ttl_engine_error` then says why. (Trimmed: the full output also has `bufferbloat_qos`, `dns_last_fallback` and `updated_at`.)
+`ttl_engine` is the engine actually running; it differs from `ttl_engine_setting` only when eBPF was refused, and `ttl_engine_error` then says why. `split_send_errors` counts split handshake pieces the kernel refused to send; it should stay at 0, and if it climbs, handshakes are stalling until TCP retransmits them. (Trimmed: the full output also has `bufferbloat_qos`, `dns_last_fallback` and `updated_at`.)
 
 ---
 

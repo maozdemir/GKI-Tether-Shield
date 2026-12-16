@@ -153,3 +153,38 @@ func TestEBPFRewritesRawIPPackets(t *testing.T) {
 		t.Fatalf("raw IPv6 hop limit = %d, want 64", hl)
 	}
 }
+
+// Link-scoped control traffic keeps its TTL / hop limit: Neighbor Discovery
+// needs 255 (routers ignore a Router Solicitation with anything else) and
+// MLD / traceroute probes need 1.
+func TestEBPFLeavesLinkControlTrafficAlone(t *testing.T) {
+	p := loadTestPrograms(t, 64)
+	src6 := [16]byte{0xfe, 0x80}
+	icmp6 := func(hlim uint8) []byte {
+		pkt := netif.ProbeIPv6(hlim, src6)
+		pkt[6] = 58 // ICMPv6
+		return pkt
+	}
+	for name, frame := range map[string][]byte{
+		"ICMPv6 hop limit 255 (ND)": netif.EthFrame(0x86dd, icmp6(255)),
+		"IPv6 hop limit 1 (MLD)":    netif.EthFrame(0x86dd, netif.ProbeIPv6(1, src6)),
+		"IPv4 TTL 1":                netif.EthFrame(0x0800, netif.ProbeIPv4(1, 5, testSrc4)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if out := run(t, p.eth, frame); !bytes.Equal(out, frame) {
+				t.Fatal("packet was modified")
+			}
+		})
+	}
+	// Only Neighbor Discovery is special at 255: other traffic is fixed.
+	for name, ip := range map[string][]byte{
+		"ICMPv6 echo, hop limit 63": icmp6(63),
+		"UDP, hop limit 255":        netif.ProbeIPv6(255, src6),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if hl := run(t, p.eth, netif.EthFrame(0x86dd, ip))[netif.EthHeaderLen+7]; hl != 64 {
+				t.Fatalf("hop limit = %d, want 64", hl)
+			}
+		})
+	}
+}

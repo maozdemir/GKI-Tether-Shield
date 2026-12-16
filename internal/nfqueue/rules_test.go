@@ -204,3 +204,23 @@ func TestServiceRulesRedirectPhoneDNSWithDohLocal(t *testing.T) {
 		}
 	}
 }
+
+// Neighbor Discovery (hop limit 255) and hop-limit-1 traffic never reach
+// the queue, whose TTL rules would rewrite them.
+func TestServiceRulesSkipLinkControlTraffic(t *testing.T) {
+	rules := queueRules(t, "")
+	jump := map[string]int{
+		"iptables":  indexOfRule(rules, "iptables -t mangle -A tshield_wan -j tshield_out"),
+		"ip6tables": indexOfRule(rules, "ip6tables -t mangle -A tshield_wan -j tshield_out"),
+	}
+	for _, want := range []string{
+		"iptables -t mangle -A tshield_wan -m ttl --ttl-eq 1 -j RETURN",
+		"ip6tables -t mangle -A tshield_wan -m hl --hl-eq 1 -j RETURN",
+		"ip6tables -t mangle -A tshield_wan -p ipv6-icmp -m hl --hl-eq 255 -j RETURN",
+	} {
+		i := indexOfRule(rules, want)
+		if i < 0 || i > jump[strings.Fields(want)[0]] {
+			t.Fatalf("%q at %d, jump to the queue rules at %v:\n%s", want, i, jump, strings.Join(rules, "\n"))
+		}
+	}
+}

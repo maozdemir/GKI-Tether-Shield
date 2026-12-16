@@ -64,16 +64,16 @@ settings put global tether_entitlement_check_state 0 2>/dev/null
 # 2. Kernel Default TTL & Hop Limit
 apply_default_ttl
 
-# 3. High-Performance Anti-Bufferbloat & P2P Conntrack Sysctls
-conf_enabled BUFFERBLOAT_QOS 1 && sysctl -w net.core.default_qdisc=fq_codel 2>/dev/null
+# 3. Network Sysctls
+# fq_codel is not made the default qdisc: that would put it on the cellular
+# interfaces too (see section 8). Conntrack timeouts keep the kernel
+# defaults: shorter ones drop the NAT entry of an idle tethered connection,
+# so a server speaking first after the idle time (push, chat, SSH) is reset.
 # TCP low-latency sysctls are applied by the loop in section 8 (TCP_LOW_LATENCY)
 sysctl -w net.ipv4.tcp_ecn=0 2>/dev/null
 sysctl -w net.core.netdev_max_backlog=8192 2>/dev/null
 sysctl -w net.ipv4.tcp_fastopen=3 2>/dev/null
 sysctl -w net.netfilter.nf_conntrack_max=262144 2>/dev/null
-sysctl -w net.netfilter.nf_conntrack_udp_timeout=30 2>/dev/null
-sysctl -w net.netfilter.nf_conntrack_udp_timeout_stream=60 2>/dev/null
-sysctl -w net.netfilter.nf_conntrack_tcp_timeout_established=7200 2>/dev/null
 
 until [ "$(getprop sys.boot_completed)" = 1 ]; do
     sleep 1
@@ -268,6 +268,15 @@ setup_queue_rules() {
         for iface in $DOWNSTREAM_IFACES; do
             $ipt -t mangle -A $WAN_CHAIN -o "$iface" -j RETURN
         done
+        # Link-scoped control traffic keeps its TTL / hop limit (as in the
+        # eBPF engine): 1 is meant to stop at the next hop (MLD, traceroute)
+        # and routers ignore Neighbor Discovery sent with anything but 255.
+        if [ "$ipt" = iptables ]; then
+            $ipt -t mangle -A $WAN_CHAIN -m ttl --ttl-eq 1 -j RETURN 2>/dev/null
+        else
+            $ipt -t mangle -A $WAN_CHAIN -m hl --hl-eq 1 -j RETURN 2>/dev/null
+            $ipt -t mangle -A $WAN_CHAIN -p ipv6-icmp -m hl --hl-eq 255 -j RETURN 2>/dev/null
+        fi
         $ipt -t mangle -A $WAN_CHAIN -m mark --mark 0x40000000/0xffe00000 -j RETURN
         $ipt -t mangle -A $WAN_CHAIN -j $CHAIN
         $ipt -t mangle -C POSTROUTING -j $WAN_CHAIN 2>/dev/null ||
@@ -395,22 +404,9 @@ scan_ifaces() {
     done
 }
 
-# find_upstreams NAT_RULES: sets UPSTREAM_IFACES to the "-o <iface>" of
-# Android's tethering MASQUERADE rules, i.e. the real uplink on any SoC.
-find_upstreams() {
-    UPSTREAM_IFACES=""
-    want=0
-    set -f
-    for word in $1; do
-        [ "$want" = 1 ] && UPSTREAM_IFACES="$UPSTREAM_IFACES $word"
-        if [ "$word" = "-o" ]; then want=1; else want=0; fi
-    done
-    set +f
-}
-
-# qos_attach IFACE: puts fq_codel on IFACE. A multi-queue link (root "mq")
-# keeps mq and gets fq_codel on each queue, so per-queue flow control (e.g.
-# Qualcomm's per-bearer queues) still works; others get it as the root.
+# qos_attach IFACE: puts fq_codel on IFACE (hotspot links only). A
+# multi-queue link (root "mq") keeps mq and gets fq_codel on each queue, so
+# per-queue flow control still works; others get it as the root.
 # Undo is "tc qdisc del dev IFACE root", which restores the kernel default.
 qos_attach() {
     case "$(tc qdisc show dev "$1" root 2>/dev/null)" in
@@ -497,11 +493,10 @@ PKG_STAMP="$MODDIR/.packages_applied"
             *MASQUERADE*) active=1 ;;
             *) active=0 ;;
         esac
-        find_upstreams "$nat_rules"
         if conf_enabled BUFFERBLOAT_QOS 1; then qos=1; else qos=0; fi
         if conf_enabled WIFI_POWER_SAVE_LOCK 1; then psl=1; else psl=0; fi
         scan_ifaces
-        state="$active|$qos|$psl|$TETHER_IFACES|$UPSTREAM_IFACES"
+        state="$active|$qos|$psl|$TETHER_IFACES"
 
         if [ "$state" != "$applied" ]; then
             for i in $qos_ifaces; do tc qdisc del dev "$i" root 2>/dev/null; done
@@ -510,9 +505,12 @@ PKG_STAMP="$MODDIR/.packages_applied"
             psl_ifaces=""
             if [ "$active" = 1 ]; then
                 if [ "$qos" = 1 ]; then
-                    # Several clients share the hotspot links and the
-                    # tethering uplink, so both get fair queueing.
-                    for i in $TETHER_IFACES $UPSTREAM_IFACES; do
+                    # Several clients share the hotspot links, so they get
+                    # fair queueing. The cellular uplink does not: its
+                    # transmit queue stalls for 100 ms and more while the
+                    # modem waits for an uplink grant, and codel takes that
+                    # for congestion and drops packets that were fine.
+                    for i in $TETHER_IFACES; do
                         case " $qos_ifaces " in *" $i "*) continue ;; esac
                         qos_attach "$i" && qos_ifaces="$qos_ifaces $i"
                     done

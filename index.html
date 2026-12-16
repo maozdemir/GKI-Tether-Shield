@@ -141,12 +141,12 @@
     p.risk { margin-bottom: 8px; padding: 10px 12px; border-radius: 12px; background: var(--field); }
     .opt .err { grid-column: 1 / 3; color: var(--alert); font-size: 13px; font-weight: 600; }
     .opt[aria-disabled="true"] { opacity: .5; }
-    input[type="number"], input[type="text"], select { font: 800 20px/1 var(--display); color: var(--ink); background: var(--field);
+    input[type="number"], input[type="text"], input[type="search"], select { font: 800 20px/1 var(--display); color: var(--ink); background: var(--field);
       border: 1px solid var(--rule); border-radius: 10px; padding: 8px 10px; min-height: 44px; }
     input[type="number"] { width: 84px; text-align: right; font-variant-numeric: tabular-nums; }
     input[aria-invalid="true"] { border-color: var(--alert); }
     select { font: 600 16px/1 var(--text); padding-right: 28px; }
-    input[type="text"] { grid-column: 1 / -1; width: 100%; min-width: 0; font: 600 16px/1 var(--text); }
+    input[type="text"], input[type="search"] { grid-column: 1 / -1; width: 100%; min-width: 0; font: 600 16px/1 var(--text); }
     .switch { appearance: none; width: 52px; height: 32px; border-radius: 999px; background: var(--rule);
       position: relative; cursor: pointer; transition: background .2s var(--ease-out); flex: none; }
     .switch::after { content: ""; position: absolute; left: 4px; top: 4px; width: 24px; height: 24px; border-radius: 50%;
@@ -165,6 +165,45 @@
       letter-spacing: .06em; color: var(--muted); }
     .opt .inc[data-on="true"] { color: var(--ink); }
     .seg input:focus-visible + label { outline: 3px solid var(--focus); outline-offset: -3px; }
+
+    /* Apps that skip splitting, and the picker that chooses them. */
+    .pill { flex: none; min-height: 40px; padding: 0 16px; border: 1px solid var(--rule); border-radius: 999px; cursor: pointer;
+      background: var(--field); color: var(--ink); font: 700 14px/1 var(--text); }
+    .pill:disabled { cursor: not-allowed; }
+    .chips { grid-column: 1 / -1; list-style: none; display: grid; gap: 8px; margin-top: 8px; }
+    .chips .none { color: var(--muted); font-size: 13px; }
+    .chip { display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 6px 4px 6px 10px; border-radius: 12px; background: var(--field); }
+    .chip .x { flex: none; display: grid; place-items: center; width: 40px; height: 40px; border: 0; border-radius: 50%;
+      background: none; color: var(--ink); cursor: pointer; }
+    .chip .x:disabled { cursor: not-allowed; }
+    .avatar { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px;
+      background: var(--rule); color: var(--ink); font: 800 17px/1 var(--display); object-fit: contain; }
+    img.avatar { background: none; }
+    .names { flex: 1; display: grid; min-width: 0; }
+    .names b { font-weight: 600; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .names small { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+    .tag { flex: none; padding: 1px 7px; border-radius: 4px; background: var(--rule); color: var(--muted);
+      font: 700 11px/1.5 var(--text); text-transform: uppercase; letter-spacing: .04em; }
+    .tag.warn { background: var(--coral); color: var(--coral-ink); }
+    .check { appearance: none; flex: none; display: grid; place-items: center; width: 22px; height: 22px;
+      border: 2px solid var(--muted); border-radius: 6px; cursor: pointer; }
+    .check:checked { background: var(--ink); border-color: var(--ink); }
+    .check:checked::after { content: ""; width: 6px; height: 11px; border: solid var(--sheet); border-width: 0 2.5px 2.5px 0;
+      transform: translateY(-1px) rotate(45deg); }
+    #appPicker { width: min(560px, calc(100vw - 16px)); max-width: none; height: min(720px, calc(100dvh - 32px)); max-height: none;
+      margin: auto; padding: 0; border: 0; border-radius: 22px; background: var(--sheet); color: var(--ink); overflow: hidden; }
+    #appPicker[open] { display: flex; flex-direction: column; }
+    #appPicker::backdrop { background: rgba(10, 4, 24, .6); }
+    body:has(#appPicker[open]) { overflow: hidden; }
+    .picker-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 16px 10px; }
+    .picker-head h2 { font: 800 24px/1.1 var(--display); text-transform: uppercase; letter-spacing: .01em; }
+    .picker-tools { display: grid; gap: 4px; padding: 0 16px 6px; border-bottom: 1px solid var(--rule); }
+    .picker-tools .sys { display: flex; align-items: center; gap: 10px; min-height: 44px; font-size: 14px; cursor: pointer; }
+    .picker-msg { padding: 10px 16px 0; color: var(--muted); font-size: 13px; }
+    .picker-msg:empty { display: none; }
+    .apps { flex: 1; list-style: none; overflow-y: auto; overscroll-behavior: contain; padding: 6px 8px 16px; }
+    .app { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 8px; border-radius: 12px; cursor: pointer; }
+    .app:hover { background: var(--field); }
 
     .fine { margin-top: 32px; color: var(--muted); font-size: 13px; max-width: 60ch; }
     .fine a { font-weight: 600; }
@@ -258,6 +297,7 @@
         <div class="opt" id="optSplitCuts"><label for="splitCuts" data-i18n="splitCuts">Split cuts</label><input type="text" id="splitCuts" maxlength="120" autocomplete="off" autocapitalize="none" spellcheck="false"><span class="hint" data-i18n="cutsHint">Used with “Custom”. For example: 1,midsni</span><span class="err" id="cutsErr" hidden data-i18n="cutsErr">List up to 8 spots: a number, or sni, midsni, endsni (with + or - up to 999).</span><details class="more"><summary data-i18n="what">What it does</summary><div data-i18n="moreSplitCuts"><p>A list of spots, separated by commas, where the first message is broken into pieces.</p><p>A number counts characters from the start. <b>sni</b>, <b>midsni</b> and <b>endsni</b> mean the start, middle and end of the website's name, and you can add or subtract from them, as in <b>endsni-2</b>.</p></div></details></div>
         <div class="opt" id="optDisorder"><label for="disorderToggle">Disorder</label><input type="checkbox" role="switch" class="switch" id="disorderToggle"><span class="hint" data-i18n="disorderHint">Sends the pieces last one first.</span><span class="risk" id="riskDisorder" role="note" hidden data-i18n="riskDisorder">Some websites and networks can't handle reversed pieces; turn this off if a site stops loading.</span><details class="more"><summary data-i18n="what">What it does</summary><div data-i18n="moreDisorder"><p>The pieces of the first message are sent in reverse order. The website puts them back in the right order; some carrier filters can't.</p><p>Off by default. Try it if splitting alone isn't enough.</p></div></details></div>
         <div class="opt" id="optSplitPos"><label for="splitPos" id="splitPosLabel" data-i18n="fallbackByte">Fallback split byte</label><input type="number" id="splitPos" min="1" max="99" inputmode="numeric"><span class="hint" id="splitPosHint" data-i18n="backupHint">Only a backup. Leave it at 2.</span><span class="err" id="posErr" hidden data-i18n="posErr">Enter a number from 1 to 99.</span><details class="more"><summary data-i18n="what">What it does</summary><div data-i18n="moreSplitPos"><p>The spot where the first message is broken, counted in characters from its start.</p><p>With “Fixed byte” this spot is always used. With “In the name” it's only a backup, for the rare times the website's name can't be found in the message.</p><p>Leave it at 2. Small numbers (1 to 5) work best. You only need to change it when troubleshooting.</p></div></details></div>
+        <div class="opt" id="optExclude"><span class="label" id="excludeLabel" data-i18n="excludeApps">Apps that skip splitting</span><button type="button" class="pill" id="excludeAdd" aria-haspopup="dialog" data-i18n="addApp">Add app</button><span class="hint" data-i18n="excludeHint">For this phone's apps that stop working while splitting is on, such as İşCep.</span><ul class="chips" id="excludeList" aria-labelledby="excludeLabel"></ul><details class="more"><summary data-i18n="what">What it does</summary><div data-i18n="moreExclude"><p>Some apps, often banking apps, refuse connections whose first message arrives in pieces, and then say there's no internet.</p><p>The apps listed here send their first message whole, as if the shield weren't there. Everything else is still split. Only apps on this phone can be listed; devices on your hotspot are always split.</p><p>Add an app only if it works with splitting off and fails with it on.</p></div></details></div>
         <div class="opt"><label for="fakeToggle" data-i18n="fakePacket">Fake packet</label><input type="checkbox" role="switch" class="switch" id="fakeToggle"><span class="hint" data-i18n="fakeHint">Sends a decoy first message to fool your carrier's filter. Off by default.</span><span class="risk" id="riskFake" role="note" hidden data-i18n="riskFake">Experimental: some websites may stop loading. Turn it off if that happens.</span><details class="more"><summary data-i18n="what">What it does</summary><div data-i18n="moreFake"><p>Some carriers can read the website's name even when the first message is broken in two.</p><p>With this on, the shield first sends a decoy message naming the website in “Fake SNI” below. It is made to live just long enough to pass your carrier's filter and disappear before it reaches the website, so the filter judges the connection by the decoy.</p><p>It may not help on your carrier, and a wrong number below can stop websites from loading. If that happens, change the number or turn this off.</p></div></details></div>
         <div class="opt" id="optFooling"><label for="fakeFooling" data-i18n="fooling">Fake fooling</label><select id="fakeFooling"><option value="ttl,md5sig">TTL + MD5</option><option value="ttl">TTL</option><option value="badseq" data-i18n="badseq">Bad sequence</option><option value="badsum" data-i18n="badsum">Bad checksum</option><option value="md5sig" data-i18n="md5opt">MD5 option</option></select><span class="hint" id="foolingHint" data-i18n="foolingHint">How the website is kept from taking the decoy.</span><span class="risk" id="riskFooling" role="note" hidden></span><details class="more"><summary data-i18n="what">What it does</summary><div data-i18n="moreFooling"><p>The decoy must fool your carrier but never be accepted by the website.</p><p><b>TTL</b> makes it disappear on the way (set below). <b>Bad sequence</b> and <b>Bad checksum</b> make the website throw it away. <b>MD5 option</b> only works with some websites and can stop others from loading, so prefer <b>TTL + MD5</b>.</p><p>The default, <b>TTL + MD5</b>, is the safest. If it doesn't help, try the others; which one gets through depends on your carrier.</p></div></details></div>
         <div class="opt" id="optFakeTtl"><label for="fakeTTL" data-i18n="fakeTtl">Fake TTL</label><input type="number" id="fakeTTL" min="1" max="32" inputmode="numeric"><span class="hint" data-i18n="fakeTtlHint">How far the decoy travels. Depends on your carrier; start with 2.</span><span class="err" id="fakeErr" hidden data-i18n="fakeErr">Enter a number from 1 to 32.</span><span class="risk" id="riskFakeTtl" role="note" hidden data-i18n="riskFakeTtl">High numbers often reach the website itself and stop it from loading.</span><details class="more"><summary data-i18n="what">What it does</summary><div data-i18n="moreFakeTtl"><p>Every message carries a number that goes down by one at each stop on its way. At zero it is thrown away.</p><p>The decoy needs a number big enough to reach your carrier's filter but too small to reach the website. Try 2, then 3, 4 and so on until blocked sites load.</p></div></details></div>
@@ -288,6 +328,20 @@
       </div>
     </div>
   </main>
+
+  <dialog id="appPicker" aria-labelledby="pickerTitle">
+    <div class="picker-head">
+      <h2 id="pickerTitle" data-i18n="pickerTitle">Choose apps</h2>
+      <button type="button" class="save" id="pickerDone" data-i18n="done">Done</button>
+    </div>
+    <div class="picker-tools">
+      <label class="sr-only" for="appSearch" data-i18n="searchApps">Search apps</label>
+      <input type="search" id="appSearch" autocomplete="off" autocapitalize="none" spellcheck="false">
+      <label class="sys"><input type="checkbox" class="check" id="showSystem"><span data-i18n="showSystem">Show system apps</span></label>
+    </div>
+    <p class="picker-msg" id="pickerMsg" role="status"></p>
+    <ul class="apps" id="appList" aria-labelledby="pickerTitle"></ul>
+  </dialog>
 
   <div class="dock">
     <div class="savebar"><div class="wrap">
@@ -450,7 +504,24 @@
  "readOnly": "Bu görünüm salt okunur. Ayarları değiştirmek için GKI Tether Shield'i root yöneticinizdeki Action düğmesinden açın.",
  "notSaved": "Kaydedilmedi: {why}.",
  "refused": "servis değişikliği reddetti",
- "noReach": "Kaydedilmedi: servise ulaşılamıyor. Birkaç saniye sonra tekrar deneyin."
+ "noReach": "Kaydedilmedi: servise ulaşılamıyor. Birkaç saniye sonra tekrar deneyin.",
+ "excludeApps": "Bölünmeyen uygulamalar",
+ "addApp": "Uygulama ekle",
+ "excludeHint": "Bölme açıkken çalışmayan telefon uygulamaları için, örneğin İşCep.",
+ "moreExclude": "<p>Bazı uygulamalar, çoğunlukla banka uygulamaları, ilk mesajı parça parça gelen bağlantıları reddeder ve internet yok der.</p><p>Burada listelenen uygulamaların ilk mesajı, kalkan yokmuş gibi bütün olarak gönderilir. Geri kalan her şey bölünmeye devam eder. Yalnızca bu telefondaki uygulamalar eklenebilir; hotspot cihazlarının bağlantıları her zaman bölünür.</p><p>Bir uygulamayı yalnızca bölme kapalıyken çalışıp açıkken çalışmıyorsa ekleyin.</p>",
+ "pickerTitle": "Uygulama seç",
+ "done": "Bitti",
+ "searchApps": "Uygulama ara",
+ "showSystem": "Sistem uygulamalarını göster",
+ "excludeNone": "Yok. Her uygulamanın bağlantısı bölünür.",
+ "removeApp": "{app} uygulamasını kaldır",
+ "notInstalled": "Yüklü değil",
+ "systemApp": "Sistem",
+ "appsLoading": "Uygulamalar yükleniyor",
+ "appsFailed": "Uygulamalar listelenemedi. Birkaç saniye sonra tekrar deneyin.",
+ "noMatch": "Eşleşen uygulama yok.",
+ "namesOnly": "Uygulama adları burada alınamıyor, bu yüzden uygulamalar paket adıyla gösteriliyor.",
+ "tooManyApps": "En fazla {max} uygulama ekleyebilirsiniz."
 }
   </script>
 
@@ -530,7 +601,7 @@
     // Returns { ok, status, data, message }.
     async function apiGet(path) {
       if (IN_ROOT_MANAGER) {
-        return cliCall(path === '/api/stats' ? 'status' : 'config get');
+        return cliCall({ '/api/stats': 'status', '/api/apps': 'apps' }[path] || 'config get');
       }
       const res = await fetch(path);
       return { ok: res.ok, status: res.status, data: res.ok ? await res.json() : null };
@@ -781,7 +852,8 @@
         SPLIT_CUTS: $('splitCuts').value.trim(),
         FAKE_FOOLING: $('fakeFooling').value,
         TTL_ENGINE: $('engineEbpf').checked ? 'ebpf' : 'nfqueue',
-        DOH_PROVIDER: $('dohProvider').value
+        DOH_PROVIDER: $('dohProvider').value,
+        SPLIT_EXCLUDE_APPS: excludedApps.join(',')
       };
       for (const [key, id] of Object.entries(SWITCHES)) body[key] = $(id).checked ? '1' : '0';
       return body;
@@ -857,6 +929,9 @@
       $('quicToggle').disabled = !split;
       $('splitAuto').disabled = $('splitFixed').disabled = $('splitCustom').disabled = $('splitPos').disabled = !split;
       $('disorderToggle').disabled = !split;
+      $('optExclude').setAttribute('aria-disabled', String(!split));
+      $('excludeAdd').disabled = !split;
+      $('excludeList').querySelectorAll('button').forEach((b) => { b.disabled = !split; });
       const custom = split && $('splitCustom').checked;
       $('splitCuts').disabled = !custom;
       $('optSplitCuts').setAttribute('aria-disabled', String(!custom));
@@ -914,6 +989,11 @@
         $('fakeFooling').value = fooling;
         (cfg.TTL_ENGINE === 'ebpf' ? $('engineEbpf') : $('engineNfq')).checked = true;
         if (cfg.DOH_PROVIDER) $('dohProvider').value = cfg.DOH_PROVIDER;
+        // An empty list is a valid choice, so only a missing key falls back.
+        excludedApps = parseApps(cfg.SPLIT_EXCLUDE_APPS ?? 'com.pozitron.iscep');
+        addLabels(excludedApps);
+        renderChips();
+        loadApps().then(renderChips, () => { /* the chips keep package names */ });
         for (const [key, id] of Object.entries(SWITCHES)) {
           // Missing keys (older config.conf) take the daemon's defaults.
           $(id).checked = cfg[key] === undefined ? !DEFAULT_OFF.has(key) : isOn(cfg[key]);
@@ -949,6 +1029,198 @@
       }
       $('saveBtn').disabled = false;
     }
+
+
+    // --- Apps that skip splitting (SPLIT_EXCLUDE_APPS) ---
+    // The daemon lists the installed apps (GET /api/apps, or "apps" over the
+    // root bridge). KernelSU's bridge adds app names and icons when it has them.
+    const MAX_EXCLUDED_APPS = 64;
+    let excludedApps = [];
+    let installedApps = null; // Map package -> { system }
+    let appsPromise = null;
+    const appLabels = new Map();
+    const KSU_APPS = IN_ROOT_MANAGER && typeof window.ksu.getPackagesInfo === 'function';
+
+    function parseApps(value) {
+      return [...new Set(String(value).split(',').map((p) => p.trim()).filter(Boolean))].sort();
+    }
+
+    function addLabels(packages) {
+      if (!KSU_APPS) return;
+      const missing = packages.filter((p) => !appLabels.has(p));
+      if (!missing.length) return;
+      let infos = [];
+      try { infos = JSON.parse(window.ksu.getPackagesInfo(JSON.stringify(missing))) || []; } catch (e) { return; }
+      for (const info of infos) {
+        if (!info || info.error || !info.packageName) continue;
+        if (info.appLabel) appLabels.set(info.packageName, String(info.appLabel));
+        const app = installedApps && installedApps.get(info.packageName);
+        if (app && typeof info.isSystem === 'boolean') app.system = info.isSystem;
+      }
+    }
+
+    function loadApps() {
+      if (!appsPromise) {
+        appsPromise = apiGet('/api/apps').then((res) => {
+          if (!res.ok || !Array.isArray(res.data)) throw new Error('HTTP ' + res.status);
+          installedApps = new Map(res.data.map((a) => [a.package, { system: !!a.system }]));
+          addLabels([...installedApps.keys()]);
+        }).catch((e) => { appsPromise = null; throw e; });
+      }
+      return appsPromise;
+    }
+
+    const appLabel = (pkg) => appLabels.get(pkg) || pkg;
+
+    function appIcon(pkg) {
+      const letter = document.createElement('span');
+      letter.className = 'avatar';
+      letter.setAttribute('aria-hidden', 'true');
+      // Without a name, "com.pozitron.iscep" reads best as its last part.
+      const name = appLabels.get(pkg) || pkg.split('.').pop();
+      letter.textContent = (name.match(/[\p{L}\p{N}]/u) || ['?'])[0].toUpperCase();
+      if (!KSU_APPS) return letter;
+      const img = document.createElement('img');
+      img.className = 'avatar';
+      img.alt = '';
+      img.loading = 'lazy';
+      img.decoding = 'async';
+      img.addEventListener('error', () => img.replaceWith(letter), { once: true });
+      img.src = 'ksu://icon/' + encodeURIComponent(pkg);
+      return img;
+    }
+
+    function appNames(pkg) {
+      const names = document.createElement('span');
+      names.className = 'names';
+      const label = document.createElement('b');
+      label.textContent = appLabel(pkg);
+      names.append(label);
+      if (appLabels.has(pkg)) {
+        const small = document.createElement('small');
+        small.textContent = pkg;
+        names.append(small);
+      }
+      return names;
+    }
+
+    function tag(text, warn) {
+      const el = document.createElement('span');
+      el.className = warn ? 'tag warn' : 'tag';
+      el.textContent = text;
+      return el;
+    }
+
+    function renderChips() {
+      const list = $('excludeList');
+      const split = $('tcpSplitToggle').checked;
+      list.replaceChildren();
+      if (!excludedApps.length) {
+        const none = document.createElement('li');
+        none.className = 'none';
+        none.textContent = t('excludeNone', "None. Every app's connections are split.");
+        list.append(none);
+        return;
+      }
+      const collator = new Intl.Collator(LANG, { sensitivity: 'base', numeric: true });
+      for (const pkg of [...excludedApps].sort((a, b) => collator.compare(appLabel(a), appLabel(b)))) {
+        const chip = document.createElement('li');
+        chip.className = 'chip';
+        chip.append(appIcon(pkg), appNames(pkg));
+        if (installedApps && !installedApps.has(pkg)) chip.append(tag(t('notInstalled', 'Not installed'), true));
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'x';
+        remove.disabled = !split;
+        remove.setAttribute('aria-label', t('removeApp', 'Remove {app}', { app: appLabel(pkg) }));
+        remove.innerHTML = '<svg width="18" height="18" aria-hidden="true"><use href="#i-off"/></svg>';
+        remove.addEventListener('click', () => {
+          setExcluded(pkg, false);
+          $('excludeAdd').focus();
+        });
+        chip.append(remove);
+        list.append(chip);
+      }
+    }
+
+    function setExcluded(pkg, on) {
+      const apps = new Set(excludedApps);
+      if (on) apps.add(pkg); else apps.delete(pkg);
+      excludedApps = [...apps].sort();
+      renderChips();
+      onFormChange();
+    }
+
+    function pickerMessage(text) {
+      $('pickerMsg').textContent = text;
+    }
+
+    function renderPicker() {
+      const list = $('appList');
+      list.replaceChildren();
+      if (!installedApps) return;
+      const query = $('appSearch').value.trim().toLocaleLowerCase();
+      const showSystem = $('showSystem').checked;
+      const collator = new Intl.Collator(LANG, { sensitivity: 'base', numeric: true });
+      const shown = [...installedApps.keys()]
+        .filter((pkg) => showSystem || !installedApps.get(pkg).system || excludedApps.includes(pkg))
+        .filter((pkg) => !query || pkg.toLocaleLowerCase().includes(query) || appLabel(pkg).toLocaleLowerCase().includes(query))
+        .sort((a, b) => collator.compare(appLabel(a), appLabel(b)) || collator.compare(a, b));
+      for (const pkg of shown) {
+        const row = document.createElement('li');
+        const label = document.createElement('label');
+        label.className = 'app';
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.className = 'check';
+        box.checked = excludedApps.includes(pkg);
+        box.addEventListener('change', () => {
+          if (box.checked && excludedApps.length >= MAX_EXCLUDED_APPS) {
+            box.checked = false;
+            pickerMessage(t('tooManyApps', 'You can list up to {max} apps.', { max: MAX_EXCLUDED_APPS }));
+            return;
+          }
+          setExcluded(pkg, box.checked);
+        });
+        label.append(box, appIcon(pkg), appNames(pkg));
+        if (installedApps.get(pkg).system) label.append(tag(t('systemApp', 'System')));
+        row.append(label);
+        list.append(row);
+      }
+      if (!shown.length) pickerMessage(t('noMatch', 'No matching apps.'));
+      else if (KSU_APPS && appLabels.size) pickerMessage('');
+      else pickerMessage(t('namesOnly', "App names aren't available here, so apps are shown by package name."));
+    }
+
+    async function openPicker() {
+      $('appSearch').value = '';
+      $('appPicker').showModal();
+      renderPicker();
+      if (!installedApps) {
+        pickerMessage(t('appsLoading', 'Loading apps'));
+        try {
+          await loadApps();
+        } catch (e) {
+          pickerMessage(t('appsFailed', "Couldn't list the apps. Try again in a few seconds."));
+          return;
+        }
+      } else {
+        // The manager may have finished reading its own app list since.
+        addLabels([...installedApps.keys()]);
+      }
+      renderPicker();
+      renderChips();
+    }
+
+    $('appSearch').placeholder = t('searchApps', 'Search apps');
+    $('excludeAdd').addEventListener('click', openPicker);
+    $('pickerDone').addEventListener('click', () => $('appPicker').close());
+    $('appSearch').addEventListener('input', renderPicker);
+    $('showSystem').addEventListener('change', renderPicker);
+    $('appPicker').addEventListener('click', (e) => {
+      // A tap on the backdrop closes the picker.
+      if (e.target === $('appPicker')) $('appPicker').close();
+    });
 
     for (const id of Object.values(SWITCHES)) {
       const inc = document.createElement('span');

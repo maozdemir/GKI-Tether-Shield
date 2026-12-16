@@ -3,12 +3,16 @@
 package web
 
 import (
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/maozdemir/GKI-Tether-Shield/internal/apps"
 )
 
 func TestIsTrustedLocalRequest(t *testing.T) {
@@ -63,7 +67,7 @@ func TestConfigHandlerRejectsCrossSiteAndNonJSON(t *testing.T) {
 	if code := post("application/json", "", `{"DOH_PROVIDER":"x\nQUEUE_NUM=1"}`); code != http.StatusBadRequest {
 		t.Fatalf("injected provider got %d, want 400", code)
 	}
-	if code := post("application/json", "", strings.Repeat(" ", 8192)+"{}"); code != http.StatusRequestEntityTooLarge {
+	if code := post("application/json", "", strings.Repeat(" ", maxConfigBodyBytes)+"{}"); code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("oversized body got %d, want 413", code)
 	}
 	if _, err := os.Stat(path); err == nil {
@@ -101,5 +105,39 @@ func TestConfigHandlerRejectsUntrustedWriters(t *testing.T) {
 	h(w, get)
 	if w.Code != http.StatusOK {
 		t.Fatalf("GET got %d, want 200 (reads are not UID-restricted)", w.Code)
+	}
+}
+
+func TestAppsHandler(t *testing.T) {
+	list := func() ([]apps.App, error) {
+		return []apps.App{{Package: "com.pozitron.iscep", UID: 10234}}, nil
+	}
+	get := func(h http.HandlerFunc, method, origin string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, "/api/apps", nil)
+		r.Host = "127.0.0.1:64640"
+		if origin != "" {
+			r.Header.Set("Origin", origin)
+		}
+		w := httptest.NewRecorder()
+		h(w, r)
+		return w
+	}
+
+	w := get(appsHandler(list), http.MethodGet, "")
+	var got []apps.App
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil ||
+		len(got) != 1 || got[0].Package != "com.pozitron.iscep" || got[0].UID != 10234 {
+		t.Fatalf("GET got %d %q", w.Code, w.Body.String())
+	}
+	if w := get(appsHandler(list), http.MethodGet, "https://evil.example"); w.Code != http.StatusForbidden {
+		t.Fatalf("cross-site GET got %d, want 403", w.Code)
+	}
+	if w := get(appsHandler(list), http.MethodPost, ""); w.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST got %d, want 405", w.Code)
+	}
+	failing := func() ([]apps.App, error) { return nil, errors.New("no packages.list") }
+	if w := get(appsHandler(failing), http.MethodGet, ""); w.Code != http.StatusInternalServerError ||
+		!strings.Contains(w.Body.String(), "error") {
+		t.Fatalf("failing list got %d %q", w.Code, w.Body.String())
 	}
 }

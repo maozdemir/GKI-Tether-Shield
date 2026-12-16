@@ -214,6 +214,10 @@ func TestDashboardFallbacksMatchTheDaemonDefaults(t *testing.T) {
 			t.Errorf("%s: dashboard falls back to %v, daemon default %q", field, m, want)
 		}
 	}
+	// An empty app list is valid, so this one falls back only when missing.
+	if m := regexp.MustCompile(`cfg\.SPLIT_EXCLUDE_APPS \?\? '([^']*)'`).FindStringSubmatch(d.script); m == nil || m[1] != c.SplitExcludeApps {
+		t.Errorf("SPLIT_EXCLUDE_APPS: dashboard falls back to %v, daemon default %q", m, c.SplitExcludeApps)
+	}
 	off := regexp.MustCompile(`DEFAULT_OFF = new Set\(\[([^\]]*)\]\)`).FindStringSubmatch(d.script)
 	for key, on := range map[string]bool{
 		"TCP_SPLIT": c.TcpSplit, "SPLIT_DISORDER": c.SplitDisorder, "FAKE_PACKET": c.FakePacket,

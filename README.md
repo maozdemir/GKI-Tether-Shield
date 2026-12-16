@@ -86,7 +86,7 @@ Lastly, legacy userspace daemons ran a single-threaded queue and modified payloa
 - Splits the first data segment **inside the server name** (TLS SNI / HTTP Host) using raw socket injection, so no single packet carries the full name; falls back to a fixed byte position (`SPLIT_MODE=fixed`). Works over IPv4 and IPv6.
 - **Large TLS hellos:** a hello spread over several packets (post-quantum key shares) is followed, so the name is cut even when it arrives in a later packet. Packets are never held back.
 - **Custom cuts and disorder:** `SPLIT_MODE=custom` cuts at every `SPLIT_CUTS` position (byte numbers or `sni`, `midsni`, `endsni` with offsets); `SPLIT_DISORDER=1` sends the pieces last first.
-- **Apps that refuse split handshakes:** `SPLIT_EXCLUDE_APPS` lists package names (comma-separated) whose web connections are never split. The default is `com.pozitron.iscep` (İşCep), which reports "no internet" when its handshake arrives in pieces. Leave it empty to split every app. Only apps on the phone itself can be excluded, not hotspot clients.
+- **Apps that refuse split handshakes:** `SPLIT_EXCLUDE_APPS` lists package names (comma-separated) whose web connections are never split. The default is `com.pozitron.iscep` (İşCep), which reports "no internet" when its handshake arrives in pieces. Leave it empty to split every app. Only apps on the phone itself can be excluded, not hotspot clients. In the WebUI, **Apps that skip splitting** has an app picker with search (names and icons under KernelSU and KernelSU Next, package names elsewhere).
 - Optionally sends a **fake packet** before each web handshake (`FAKE_PACKET`, off by default; zapret's `--dpi-desync=fake`): a copy carrying a host name of your choice (`FAKE_SNI`). `FAKE_FOOLING` picks what keeps the website from accepting it: `ttl` (expires on the way, `FAKE_TTL`), `badseq`, `badsum` or `md5sig` (not every server rejects it). The default is `ttl,md5sig`, so a TTL set too high is still caught by many servers. Works with splitting on or off.
 - Optionally rejects HTTP/3 (QUIC, UDP 443) so browsers fall back to TCP, where splitting applies (`BLOCK_QUIC`, off by default).
 - Evades SNI-based DPI middleboxes and domain filtering for all tethered clients (Windows, macOS, iOS, Android, Linux, consoles).
@@ -158,6 +158,7 @@ GKI-Tether-Shield includes a modern configuration interface designed to never cl
   su -c ttlshield restart    # Restart the background daemon
   su -c "ttlshield config get"                       # Current settings as JSON
   su -c "ttlshield config set '{\"DOH_PROVIDER\":\"quad9\"}'"  # Change settings (same as the WebUI)
+  su -c "ttlshield apps"            # Installed apps with their UIDs (for SPLIT_EXCLUDE_APPS)
   su -c "ttlshield ebpf-selftest"   # Can this phone run the eBPF TTL engine? ("ok" or the reason)
   ```
 

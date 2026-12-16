@@ -23,9 +23,14 @@ import (
 //	tether_shield status              live counters and settings
 //	tether_shield config get          current config as JSON
 //	tether_shield config set '<json>' apply a config update (same as the WebUI)
+//	tether_shield apps                installed apps (for SPLIT_EXCLUDE_APPS)
 //	tether_shield ebpf-selftest       can this phone run the eBPF TTL engine?
 
-const cliTimeout = 3 * time.Second
+// cliTimeout covers listing apps, which asks the package manager.
+const cliTimeout = 15 * time.Second
+
+// maxResponseBytes fits the app list of a phone with many apps.
+const maxResponseBytes = 2 << 20
 
 func LocalAPIBase() string {
 	return fmt.Sprintf("http://127.0.0.1:%d", config.WebPort)
@@ -51,6 +56,8 @@ func Run(args []string, apiBase string, stdout, stderr io.Writer) (code int, han
 	case args[0] == "config":
 		fmt.Fprintln(stderr, "usage: tether_shield config get | config set '<json>'")
 		return 2, true
+	case args[0] == "apps":
+		return runAPI(http.MethodGet, apiBase+"/api/apps", "", stdout, stderr), true
 	case args[0] == "ebpf-selftest":
 		return ttlengine.RunSelfTestCLI(stdout, stderr), true
 	}
@@ -73,7 +80,7 @@ func apiRequest(method, url, body string) (string, error) {
 		return "", fmt.Errorf("daemon not reachable (is it running?): %w", err)
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
 		return "", fmt.Errorf("read response: %w", err)
 	}

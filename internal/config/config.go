@@ -70,6 +70,7 @@ type Config struct {
 	SplitMode         string `json:"SPLIT_MODE"`
 	SplitCuts         string `json:"SPLIT_CUTS"`
 	SplitDisorder     bool   `json:"SPLIT_DISORDER"`
+	SplitExcludeApps  string `json:"SPLIT_EXCLUDE_APPS"`
 	BlockQUIC         bool   `json:"BLOCK_QUIC"`
 	FakePacket        bool   `json:"FAKE_PACKET"`
 	FakeTTL           uint8  `json:"FAKE_TTL"`
@@ -92,6 +93,7 @@ var Default = Config{
 	SplitMode:         SplitModeAuto,
 	SplitCuts:         "1,midsni",
 	SplitDisorder:     false,
+	SplitExcludeApps:  DefaultSplitExcludeApps,
 	BlockQUIC:         false,
 	FakePacket:        false,
 	FakeTTL:           2,
@@ -179,6 +181,10 @@ func applyConfigValue(c *Config, k, v string) {
 		}
 	case "SPLIT_DISORDER":
 		c.SplitDisorder = parseBool(v)
+	case "SPLIT_EXCLUDE_APPS":
+		if apps, err := normalizeApps(v); err == nil {
+			c.SplitExcludeApps = apps
+		}
 	case "FAKE_FOOLING":
 		if fooling, err := normalizeFooling(v); err == nil {
 			c.FakeFooling = fooling
@@ -244,6 +250,7 @@ SPLIT_POS=%d
 SPLIT_MODE=%s
 SPLIT_CUTS=%s
 SPLIT_DISORDER=%t
+SPLIT_EXCLUDE_APPS=%s
 BLOCK_QUIC=%t
 FAKE_PACKET=%t
 FAKE_TTL=%d
@@ -255,7 +262,7 @@ TCP_LOW_LATENCY=%t
 DOH_ENABLED=%t
 DOH_PROVIDER=%s
 QUEUE_NUM=%d
-`, c.TargetTTL, c.TtlEngine, c.TcpSplit, c.SplitPos, c.SplitMode, c.SplitCuts, c.SplitDisorder, c.BlockQUIC, c.FakePacket, c.FakeTTL, c.FakeSNI, c.FakeFooling, c.BufferbloatQoS, c.WifiPowerSaveLock, c.TcpLowLatency, c.DohEnabled, c.DohProvider, c.QueueNum)
+`, c.TargetTTL, c.TtlEngine, c.TcpSplit, c.SplitPos, c.SplitMode, c.SplitCuts, c.SplitDisorder, c.SplitExcludeApps, c.BlockQUIC, c.FakePacket, c.FakeTTL, c.FakeSNI, c.FakeFooling, c.BufferbloatQoS, c.WifiPowerSaveLock, c.TcpLowLatency, c.DohEnabled, c.DohProvider, c.QueueNum)
 
 	return module.WriteFileAtomic(path, []byte(content), 0o644)
 }

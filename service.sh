@@ -228,6 +228,10 @@ setup_queue_rules() {
             ip6tables -t mangle -D $CHAIN -j NFQUEUE $QUEUE_TARGET 2>/dev/null
     fi
 
+    # The flushes above removed the per-app skip rules: add them back first.
+    SKIP_UIDS_APPLIED=""
+    apply_split_exclusions
+
     for ipt in iptables ip6tables; do
         $ipt -t mangle -N $WAN_CHAIN 2>/dev/null
         $ipt -t mangle -F $WAN_CHAIN
@@ -239,6 +243,53 @@ setup_queue_rules() {
         $ipt -t mangle -C POSTROUTING -j $WAN_CHAIN 2>/dev/null ||
             $ipt -t mangle -A POSTROUTING -j $WAN_CHAIN
     done
+}
+
+# Apps whose web handshakes are never split (SPLIT_EXCLUDE_APPS): some
+# servers, such as İşCep's (İşbank), refuse a TLS handshake that arrives in
+# pieces. Their port 80/443 packets RETURN from tshield_out before the DPI
+# rule. Only the phone's own apps can be matched (by UID), not hotspot clients.
+# UIDs come from packages.list (app ID) and the users in /data/user (a
+# secondary user's UID is user * 100000 + app ID).
+PACKAGES_LIST=/data/system/packages.list
+USER_DATA_DIR=/data/user
+SKIP_MATCH="-p tcp -m multiport --dports 80,443 -m owner --uid-owner"
+SKIP_UIDS_APPLIED=""
+
+# resolve_split_exclusions: sets SKIP_UIDS to the UIDs of the excluded apps.
+resolve_split_exclusions() {
+    SKIP_UIDS=""
+    conf_value SPLIT_EXCLUDE_APPS com.pozitron.iscep
+    apps=",$(printf %s "$CONF_VALUE" | tr -d " \t"),"
+    [ "$apps" = ",," ] && return 0
+    [ -r "$PACKAGES_LIST" ] || return 0
+    while read -r name appid rest; do
+        case "$apps" in *",$name,"*) ;; *) continue ;; esac
+        case "$appid" in ''|*[!0-9]*) continue ;; esac
+        for dir in "$USER_DATA_DIR"/*; do
+            user="${dir##*/}"
+            case "$user" in ''|*[!0-9]*) continue ;; esac
+            uid=$((user * 100000 + appid))
+            case " $SKIP_UIDS " in *" $uid "*) ;; *) SKIP_UIDS="$SKIP_UIDS $uid" ;; esac
+        done
+    done < "$PACKAGES_LIST"
+}
+
+# apply_split_exclusions: brings the skip rules in tshield_out in line with
+# SPLIT_EXCLUDE_APPS, adding new ones before removing old ones.
+apply_split_exclusions() {
+    resolve_split_exclusions
+    for ipt in iptables ip6tables; do
+        for uid in $SKIP_UIDS; do
+            case " $SKIP_UIDS_APPLIED " in *" $uid "*) continue ;; esac
+            $ipt -t mangle -I $CHAIN 1 $SKIP_MATCH "$uid" -j RETURN
+        done
+        for uid in $SKIP_UIDS_APPLIED; do
+            case " $SKIP_UIDS " in *" $uid "*) continue ;; esac
+            $ipt -t mangle -D $CHAIN $SKIP_MATCH "$uid" -j RETURN 2>/dev/null
+        done
+    done
+    SKIP_UIDS_APPLIED="$SKIP_UIDS"
 }
 
 # Upgrade cleanup: v3.6 jumped to tshield_out from POSTROUTING for rmnet+
@@ -345,6 +396,9 @@ qos_attach() {
 
 CONF_STAMP="$MODDIR/.config_applied"
 : > "$CONF_STAMP"
+# packages.list changes when an app is installed, updated or removed.
+PKG_STAMP="$MODDIR/.packages_applied"
+: > "$PKG_STAMP"
 
 (
     applied=""      # state fingerprint last applied
@@ -369,6 +423,8 @@ CONF_STAMP="$MODDIR/.config_applied"
         # kernel default TTL and the daemon in sync with it.
         if [ "$CONF" -nt "$CONF_STAMP" ]; then
             : > "$CONF_STAMP"
+            : > "$PKG_STAMP"
+            apply_split_exclusions
             old_ttl="$TTL"
             old_queue="$QUEUE"
             read_net_settings
@@ -390,6 +446,12 @@ CONF_STAMP="$MODDIR/.config_applied"
                 # which packets bypass TTL fixing.
                 for pid in $(pidof tether_shield); do kill -HUP "$pid"; done
             fi
+        fi
+
+        # An excluded app installed (or reinstalled) after boot.
+        if [ "$PACKAGES_LIST" -nt "$PKG_STAMP" ]; then
+            : > "$PKG_STAMP"
+            apply_split_exclusions
         fi
 
         if conf_enabled TCP_LOW_LATENCY 1; then want_ll=1; else want_ll=0; fi

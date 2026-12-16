@@ -154,6 +154,7 @@ func StatsHandler(info Info) http.HandlerFunc {
 			"fake_sni":             c.FakeSNI,
 			"fake_fooling":         c.FakeFooling,
 			"split_disorder":       c.SplitDisorder,
+			"split_exclude_apps":   c.SplitExcludeApps,
 			"fake_packets":         atomic.LoadUint64(&stats.FakePackets),
 			"bufferbloat_qos":      c.BufferbloatQoS,
 			"doh_enabled":          c.DohEnabled,

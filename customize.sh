@@ -4,12 +4,126 @@ SKIPUNZIP=0
 # The phone's language (Settings), else the one it shipped with.
 LANG_TAG="$(getprop persist.sys.locale)"
 [ -n "$LANG_TAG" ] || LANG_TAG="$(getprop ro.product.locale)"
-# say ENGLISH TURKISH
-say() { case "$LANG_TAG" in tr|tr-*|tr_*) ui_print "$2" ;; *) ui_print "$1" ;; esac; }
+# say ENGLISH TURKISH, then a short pause so each step can be read as it
+# appears (only in the root manager app; recovery installs go straight on)
+say() {
+    case "$LANG_TAG" in tr|tr-*|tr_*) ui_print "$2" ;; *) ui_print "$1" ;; esac
+    [ "$BOOTMODE" != true ] || sleep 0.2 2>/dev/null
+    return 0
+}
 # --- end language ---
 
 # The root manager already prints the module's name and author (from
-# module.prop) in a title box; only the version is added here.
+# module.prop) in a title box; only a picture and the version are added here.
+# show_art DELAY: print the lines from stdin one at a time, DELAY seconds
+# apart, so the picture builds up (the install screen can only add lines).
+# A line with just "~" is a pause between pictures. A sleep without
+# fractions fails at once and the picture just shows. In recovery, ui_print
+# goes through "echo -e", which would eat backslashes, so the art is only
+# drawn when installing from the root manager app, where printf keeps it as is.
+show_art() {
+    if [ "$BOOTMODE" != true ]; then cat >/dev/null; return 0; fi
+    while IFS= read -r line; do
+        if [ "$line" = "~" ]; then
+            echo
+            sleep 0.3 2>/dev/null
+            continue
+        fi
+        printf '%s\n' "$line"
+        sleep "$1" 2>/dev/null
+    done
+    echo
+}
+
+echo
+show_art 0.06 <<'SHIELD'
+ _________________________
+|                         |
+|        ((( o )))        |
+|                         |
+|       T E T H E R       |
+|       S H I E L D       |
+ \                       /
+  \   TTL - DPI - DoH   /
+   \                   /
+    '.               .'
+      '-.         .-'
+         '-.   .-'
+            '-'
+SHIELD
+# Hello in a few languages, Turkish first.
+show_art 0.04 <<'HELLO'
+ ____            ___
+/\  _`\         /\_ \
+\ \,\L\_\     __\//\ \      __      ___ ___
+ \/_\__ \   /'__`\\ \ \   /'__`\  /' __` __`\
+   /\ \L\ \/\  __/ \_\ \_/\ \L\.\_/\ \/\ \/\ \
+   \ `\____\ \____\/\____\ \__/.\_\ \_\ \_\ \_\
+    \/_____/\/____/\/____/\/__/\/_/\/_/\/_/\/_/
+~
+ __  __          ___    ___
+/\ \/\ \        /\_ \  /\_ \
+\ \ \_\ \     __\//\ \ \//\ \     ___
+ \ \  _  \  /'__`\\ \ \  \ \ \   / __`\
+  \ \ \ \ \/\  __/ \_\ \_ \_\ \_/\ \L\ \
+   \ \_\ \_\ \____\/\____\/\____\ \____/
+    \/_/\/_/\/____/\/____/\/____/\/___/
+~
+ __  __          ___
+/\ \/\ \        /\_ \
+\ \ \_\ \    ___\//\ \      __
+ \ \  _  \  / __`\\ \ \   /'__`\
+  \ \ \ \ \/\ \L\ \\_\ \_/\ \L\.\_
+   \ \_\ \_\ \____//\____\ \__/.\_\
+    \/_/\/_/\/___/ \/____/\/__/\/_/
+~
+ ____
+/\  _`\    __
+\ \ \/\_\ /\_\     __      ___
+ \ \ \/_/_\/\ \  /'__`\   / __`\
+  \ \ \L\ \\ \ \/\ \L\.\_/\ \L\ \
+   \ \____/ \ \_\ \__/.\_\ \____/
+    \/___/   \/_/\/__/\/_/\/___/
+~
+ __  __            ___    ___
+/\ \/\ \          /\_ \  /\_ \
+\ \ \_\ \     __  \//\ \ \//\ \     ___
+ \ \  _  \  /'__`\  \ \ \  \ \ \   / __`\
+  \ \ \ \ \/\ \L\.\_ \_\ \_ \_\ \_/\ \L\ \
+   \ \_\ \_\ \__/.\_\/\____\/\____\ \____/
+    \/_/\/_/\/__/\/_/\/____/\/____/\/___/
+~
+ ____              ___             __
+/\  _`\           /\_ \           /\ \__
+\ \,\L\_\     __  \//\ \    __  __\ \ ,_\
+ \/_\__ \   /'__`\  \ \ \  /\ \/\ \\ \ \/
+   /\ \L\ \/\ \L\.\_ \_\ \_\ \ \_\ \\ \ \_
+   \ `\____\ \__/.\_\/\____\\ \____/ \ \__\
+    \/_____/\/__/\/_/\/____/ \/___/   \/__/
+~
+ ____                             __
+/\  _`\        __                /\ \__
+\ \ \L\ \_ __ /\_\  __  __     __\ \ ,_\
+ \ \ ,__/\`'__\/\ \/\ \/\ \  /'__`\ \ \/
+  \ \ \/\ \ \/ \ \ \ \ \_/ |/\  __/\ \ \_
+   \ \_\ \ \_\  \ \_\ \___/ \ \____\\ \__\
+    \/_/  \/_/   \/_/\/__/   \/____/ \/__/
+~
+ __  __
+/\ \/\ \
+\ \ `\\ \     __      ___ ___      __
+ \ \ , ` \  /'__`\  /' __` __`\  /'__`\
+  \ \ \`\ \/\ \L\.\_/\ \/\ \/\ \/\ \L\.\_
+   \ \_\ \_\ \__/.\_\ \_\ \_\ \_\ \__/.\_\
+    \/_/\/_/\/__/\/_/\/_/\/_/\/_/\/__/\/_/
+                             __
+                            /\ \__
+                        ____\ \ ,_\    __
+                       /',__\\ \ \/  /'__`\
+                      /\__, `\\ \ \_/\  __/
+                      \/\____/ \ \__\ \____\
+                       \/___/   \/__/\/____/
+HELLO
 VERSION="$(sed -n 's/^version=//p' "$MODPATH/module.prop" | head -n1)"
 say "- Version ${VERSION:-unknown}" \
     "- Sürüm ${VERSION:-unknown}"

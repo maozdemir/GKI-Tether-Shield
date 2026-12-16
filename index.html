@@ -315,7 +315,7 @@
             <option value="adguard">AdGuard</option>
           </select>
           <span class="hint" data-i18n="providerHint">The company that answers the lookups. Any of them is fine.</span><details class="more"><summary data-i18n="what">What it does</summary><div data-i18n="moreProvider"><p><b>Cloudflare</b>: fast, doesn't block anything. <b>Quad9</b>: blocks known dangerous websites, such as scams and viruses. <b>Google</b>: doesn't block anything. <b>AdGuard</b>: blocks most ads and trackers, but can break a few websites.</p><p>If websites stop loading, try a different one.</p></div></details></div>
-        <div class="opt" id="optDohLocal"><label for="dohLocalToggle" data-i18n="dohLocal">Also encrypt this phone's DNS</label><input type="checkbox" role="switch" class="switch" id="dohLocalToggle"><span class="hint" id="dohLocalHint" data-i18n="dohLocalHint">Off by default. Not needed while Android's Private DNS is on.</span><span class="risk" id="riskDohLocal" role="note" hidden data-i18n="riskDohLocal">If the shield's service stops, this phone can't open websites until it restarts (up to 10 seconds).</span><details class="more"><summary data-i18n="what">What it does</summary><div data-i18n="moreDohLocal"><p>Normally only devices on your hotspot use the encrypted DNS above. The phone's own apps follow Android's settings: with <b>Private DNS</b> set to a provider (Settings → Network → Private DNS), their lookups are already encrypted and this switch changes nothing.</p><p>With Private DNS off or on “Automatic”, the phone's lookups go unprotected to your carrier, which can see them and block websites by name. Turn this on to send them through the provider above as well.</p><p>VPN apps keep using their own DNS.</p></div></details></div>
+        <div class="opt" id="optDohLocal"><label for="dohLocalToggle" data-i18n="dohLocal">Also encrypt this phone's DNS</label><input type="checkbox" role="switch" class="switch" id="dohLocalToggle"><span class="hint" id="dohLocalHint" data-i18n="dohLocalHint">Off by default. Not needed while Android's Private DNS is on.</span><span class="risk" id="riskDohLocal" role="note" hidden data-i18n="riskDohLocal">If the shield's service stops, this phone can't open websites until it restarts (up to 10 seconds).</span><span class="risk" id="privateDnsNote" role="note" hidden></span><details class="more"><summary data-i18n="what">What it does</summary><div data-i18n="moreDohLocal"><p>Normally only devices on your hotspot use the encrypted DNS above. The phone's own apps follow Android's settings: with <b>Private DNS</b> set to a provider (Settings → Network → Private DNS), their lookups are already encrypted and this switch changes nothing.</p><p>With Private DNS off or on “Automatic”, the phone's lookups go unprotected to your carrier, which can see them and block websites by name. Turn this on to send them through the provider above as well.</p><p>VPN apps keep using their own DNS.</p></div></details></div>
 
         <h2 id="network" data-i18n="network">Network</h2>
         <p class="lede" data-i18n="networkLede">Speed, lag and battery while you share.</p>
@@ -528,7 +528,9 @@
  "riskDohLocal": "Kalkan servisi durursa bu telefon, servis yeniden başlayana kadar (en fazla 10 saniye) site açamaz.",
  "moreDohLocal": "<p>Normalde yukarıdaki şifreli DNS'i yalnızca hotspot'unuzdaki cihazlar kullanır. Telefonun kendi uygulamaları Android'in ayarlarını izler: <b>Özel DNS</b> bir sağlayıcıya ayarlıysa (Ayarlar → Ağ → Özel DNS) sorguları zaten şifrelidir ve bu anahtar hiçbir şeyi değiştirmez.</p><p>Özel DNS kapalıysa ya da “Otomatik” ise telefonun sorguları korumasız olarak operatörünüze gider; operatör bunları görebilir ve siteleri adından engelleyebilir. Bunları da yukarıdaki sağlayıcı üzerinden göndermek için açın.</p><p>VPN uygulamaları kendi DNS'lerini kullanmaya devam eder.</p>",
  "dohLocalNeedsDoh": "Yalnızca “DNS'i şifrele (DoH)” açıkken çalışır.",
- "viaPhone": "{provider} üzerinden · hotspot ve bu telefon"
+ "viaPhone": "{provider} üzerinden · hotspot ve bu telefon",
+ "viaPhonePrivate": "{provider} üzerinden · hotspot; bu telefon Özel DNS kullanıyor ({host})",
+ "privateDnsOn": "Android'in Özel DNS'i {host} olarak ayarlı: bu telefonun sorguları oraya gider ve bu anahtarı atlar. Kullanmak için Özel DNS'i Kapalı yapın."
 }
   </script>
 
@@ -718,6 +720,15 @@
       serviceDown = false;
       rollTo(d.ttl_modified || 0);
       $('hiddenCount').classList.remove('stale');
+      // With a Private DNS host set, Android sends the phone's lookups to it
+      // encrypted (port 853), so DOH_LOCAL's port-53 redirect never sees them.
+      const privateHost = d.private_dns_mode === 'hostname' ? d.private_dns_host || '' : '';
+      $('privateDnsNote').hidden = !privateHost;
+      if (privateHost) {
+        $('privateDnsNote').textContent = t('privateDnsOn',
+          "Android's Private DNS is set to {host}: this phone's lookups go there and skip this switch. Set Private DNS to Off to use it.",
+          { host: privateHost });
+      }
       $('headlineCaption').textContent = t('caption', "packets made to look like the phone's own");
       if (d.version) $('appVersion').textContent = d.version;
       if (d.version_code) currentVersionCode = d.version_code;
@@ -751,7 +762,9 @@
         } else {
           setPlanRow('rowDns', 'on', fmt(d.doh_queries), d.dns_fallback_queries
             ? t('viaFallbacks', 'Via {provider} · {n} plain fallbacks earlier', { provider, n: fmt(d.dns_fallback_queries) })
-            : d.doh_local ? t('viaPhone', 'Via {provider} · hotspot and this phone', { provider }) : t('via', 'Via {provider}', { provider }));
+            : !d.doh_local ? t('via', 'Via {provider}', { provider })
+            : privateHost ? t('viaPhonePrivate', 'Via {provider} · hotspot; this phone uses Private DNS ({host})', { provider, host: privateHost })
+            : t('viaPhone', 'Via {provider} · hotspot and this phone', { provider }));
         }
       }
 

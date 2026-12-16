@@ -142,15 +142,13 @@ func TestDNSProxyAnswersOverIPv4AndIPv6(t *testing.T) {
 	withDoHEnabled(t, false)
 	withPlainUpstream(t, startFakeUpstream(t, func(q []byte) [][]byte { return [][]byte{answerFor(q)} }))
 
-	pc, l, err := listenDNS(0)
+	d, err := listenDNS(0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pc.Close()
-	defer l.Close()
-	go serveDNSUDP(pc)
-	go serveDNSTCP(l)
-	port := pc.LocalAddr().(*net.UDPAddr).Port
+	defer d.Close()
+	d.serve()
+	port := d.port
 
 	for _, host := range []string{"127.0.0.1", "::1"} {
 		addr := net.JoinHostPort(host, strconv.Itoa(port))
@@ -255,5 +253,37 @@ func TestDNSAnswersServFailWhenEveryUpstreamFails(t *testing.T) {
 		if servFail(junk) != nil {
 			t.Errorf("%s: must get no reply", name)
 		}
+	}
+}
+
+// The answer leaves from the address the query was sent to. With DOH_LOCAL,
+// iptables redirects the phone's queries to 127.0.0.1, and conntrack only
+// restores the original server's address on a reply from 127.0.0.1; resolvers
+// drop an answer from any other address. Querying 127.0.0.2 from 127.0.0.1
+// shows the same: a wildcard socket would answer from 127.0.0.1.
+func TestDNSUDPAnswersFromTheAddressAsked(t *testing.T) {
+	withDoHEnabled(t, false)
+	withPlainUpstream(t, startFakeUpstream(t, func(q []byte) [][]byte { return [][]byte{answerFor(q)} }))
+	d, err := listenDNS(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	d.serve()
+
+	c, err := net.DialUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)},
+		&net.UDPAddr{IP: net.IPv4(127, 0, 0, 2), Port: d.port})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(2 * time.Second))
+	if _, err := c.Write(dnsQuery(0x1357)); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 512)
+	n, err := c.Read(buf) // a connected socket only accepts 127.0.0.2
+	if err != nil || n < 12 || binary.BigEndian.Uint16(buf[:2]) != 0x1357 {
+		t.Fatalf("no answer from 127.0.0.2: n=%d err=%v", n, err)
 	}
 }

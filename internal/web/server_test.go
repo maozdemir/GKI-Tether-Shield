@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/maozdemir/GKI-Tether-Shield/internal/apps"
+	"github.com/maozdemir/GKI-Tether-Shield/internal/privatedns"
 )
 
 func TestIsTrustedLocalRequest(t *testing.T) {
@@ -139,5 +140,25 @@ func TestAppsHandler(t *testing.T) {
 	if w := get(appsHandler(failing), http.MethodGet, ""); w.Code != http.StatusInternalServerError ||
 		!strings.Contains(w.Body.String(), "error") {
 		t.Fatalf("failing list got %d %q", w.Code, w.Body.String())
+	}
+}
+
+// The dashboard warns that "Also encrypt this phone's DNS" can't see the
+// phone's lookups while a Private DNS host is set.
+func TestStatsReportPrivateDNS(t *testing.T) {
+	orig := privateDNS
+	privateDNS = func() privatedns.Setting {
+		return privatedns.Setting{Mode: privatedns.ModeHostname, Host: "dns.google"}
+	}
+	t.Cleanup(func() { privateDNS = orig })
+
+	rec := httptest.NewRecorder()
+	StatsHandler(Info{})(rec, httptest.NewRequest(http.MethodGet, "/api/stats", nil))
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body["private_dns_mode"] != "hostname" || body["private_dns_host"] != "dns.google" {
+		t.Fatalf("private DNS fields: %v / %v", body["private_dns_mode"], body["private_dns_host"])
 	}
 }

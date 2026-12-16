@@ -18,6 +18,7 @@ import (
 	"github.com/maozdemir/GKI-Tether-Shield/internal/config"
 	"github.com/maozdemir/GKI-Tether-Shield/internal/logging"
 	"github.com/maozdemir/GKI-Tether-Shield/internal/module"
+	"github.com/maozdemir/GKI-Tether-Shield/internal/privatedns"
 	"github.com/maozdemir/GKI-Tether-Shield/internal/stats"
 	"github.com/maozdemir/GKI-Tether-Shield/internal/ttlengine"
 )
@@ -128,12 +129,16 @@ func configHandler(configPath func() string, canWrite func(*http.Request) bool) 
 	})
 }
 
+// privateDNS reads Android's Private DNS setting (a var for tests).
+var privateDNS = privatedns.Current
+
 func StatsHandler(info Info) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		c := config.Snapshot()
 		// In-kernel (eBPF) counts add to the daemon's own NFQUEUE counts.
 		engine, bpf, engineErr := ttlengine.Default.Stats()
+		pdns := privateDNS()
 		body := map[string]any{
 			"total_packets":        atomic.LoadUint64(&stats.TotalPackets) + bpf.IPv4Seen + bpf.IPv6Seen,
 			"ipv4_packets":         atomic.LoadUint64(&stats.IPv4Packets) + bpf.IPv4Seen,
@@ -162,6 +167,8 @@ func StatsHandler(info Info) http.HandlerFunc {
 			"bufferbloat_qos":      c.BufferbloatQoS,
 			"doh_enabled":          c.DohEnabled,
 			"doh_local":            c.DohLocal,
+			"private_dns_mode":     pdns.Mode,
+			"private_dns_host":     pdns.Host,
 			"doh_provider":         c.DohProvider,
 			"version":              info.Version,
 			"version_code":         info.VersionCode,

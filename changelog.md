@@ -1,5 +1,9 @@
 # 🛡️ GKI-Tether-Shield Changelog
 
+## Version 4.5
+* **Phone DNS Fixed with `DOH_LOCAL`**: With **Also encrypt this phone's DNS** on, the proxy answered the phone's own lookups from the wrong address, so apps and browsers dropped every answer and nothing new would resolve (apps with open connections, like YouTube, kept working). Answers now come from the address that was asked.
+* **Private DNS Note**: When Android's Private DNS is set to a provider host name, the WebUI says the phone's lookups go there and skip `DOH_LOCAL`. `ttlshield status` reports `private_dns_mode` and `private_dns_host`.
+
 ## Version 4.4
 * **Keep Apps' Handshakes Unsplit**: `SPLIT_EXCLUDE_APPS` lists apps whose web handshakes are never split, for servers that refuse a split TLS handshake. İşCep is excluded by default. The WebUI has an app picker for it, with search and app icons.
 * **Encrypted DNS for the Phone Itself**: `DOH_LOCAL` sends the phone's own DNS through the DoH proxy too, not only the hotspot clients'.

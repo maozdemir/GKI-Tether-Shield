@@ -23,6 +23,8 @@ import (
 	"github.com/maozdemir/GKI-Tether-Shield/internal/netif"
 	"github.com/maozdemir/GKI-Tether-Shield/internal/stats"
 	"golang.org/x/net/dns/dnsmessage"
+	"golang.org/x/net/ipv4"
+	"golang.org/x/net/ipv6"
 )
 
 const dohMaxResponseBytes = 64 * 1024
@@ -250,10 +252,66 @@ func tryAcquire(sem chan struct{}) bool {
 	}
 }
 
-func serveDNSUDP(conn net.PacketConn) {
+// udpListener reads queries together with the address each was sent to and
+// answers from that same address. A socket bound to the wildcard address
+// would otherwise pick the reply's source from the route back to the
+// client. For the phone's own DNS (DOH_LOCAL) that breaks every lookup:
+// iptables redirects a query for the carrier's server to 127.0.0.1, the
+// route back to the phone's address gives a source of that address, not
+// 127.0.0.1, so conntrack doesn't recognise the reply and doesn't restore
+// the carrier server's address, and the app's resolver, which only accepts
+// answers from the server it asked, drops it.
+type udpListener interface {
+	readQuery(buf []byte) (n int, to net.IP, ifIndex int, from net.Addr, err error)
+	answer(resp []byte, from net.IP, ifIndex int, to net.Addr) error
+	Close() error
+}
+
+type udp4Listener struct{ *ipv4.PacketConn }
+
+func (l udp4Listener) readQuery(buf []byte) (int, net.IP, int, net.Addr, error) {
+	n, cm, src, err := l.ReadFrom(buf)
+	if cm == nil {
+		return n, nil, 0, src, err
+	}
+	return n, cm.Dst, cm.IfIndex, src, err
+}
+
+func (l udp4Listener) answer(resp []byte, from net.IP, _ int, to net.Addr) error {
+	var cm *ipv4.ControlMessage
+	if from != nil {
+		cm = &ipv4.ControlMessage{Src: from}
+	}
+	_, err := l.WriteTo(resp, cm, to)
+	return err
+}
+
+type udp6Listener struct{ *ipv6.PacketConn }
+
+func (l udp6Listener) readQuery(buf []byte) (int, net.IP, int, net.Addr, error) {
+	n, cm, src, err := l.ReadFrom(buf)
+	if cm == nil {
+		return n, nil, 0, src, err
+	}
+	return n, cm.Dst, cm.IfIndex, src, err
+}
+
+func (l udp6Listener) answer(resp []byte, from net.IP, ifIndex int, to net.Addr) error {
+	var cm *ipv6.ControlMessage
+	if from != nil {
+		cm = &ipv6.ControlMessage{Src: from}
+		if from.IsLinkLocalUnicast() {
+			cm.IfIndex = ifIndex // a link-local source needs its link
+		}
+	}
+	_, err := l.WriteTo(resp, cm, to)
+	return err
+}
+
+func serveDNSUDP(conn udpListener) {
 	buf := make([]byte, 4096)
 	for {
-		n, clientAddr, err := conn.ReadFrom(buf)
+		n, dst, ifIndex, clientAddr, err := conn.readQuery(buf)
 		if err != nil {
 			if errors.Is(err, net.ErrClosed) {
 				return
@@ -266,12 +324,12 @@ func serveDNSUDP(conn net.PacketConn) {
 			continue
 		}
 		q := append([]byte(nil), buf[:n]...)
-		go func(target net.Addr) {
+		go func() {
 			defer func() { <-dnsQuerySlots }()
 			if resp := answerDNS(q); len(resp) > 0 {
-				_, _ = conn.WriteTo(resp, target)
+				_ = conn.answer(resp, dst, ifIndex, clientAddr)
 			}
-		}(clientAddr)
+		}()
 	}
 }
 
@@ -317,30 +375,68 @@ func serveDNSTCP(l net.Listener) {
 	}
 }
 
-// listenDNS opens dual-stack (IPv4 + IPv6) UDP and TCP listeners on port,
-// so tether clients querying over either family reach the proxy. service.sh
-// only accepts this port from loopback and downstream interfaces (iptables
-// and ip6tables), so no modem interface can reach it.
-func listenDNS(port int) (net.PacketConn, net.Listener, error) {
-	addr := fmt.Sprintf(":%d", port)
-	pc, err := net.ListenPacket("udp", addr)
+// dnsListeners are the proxy's sockets: UDP for IPv4 and for IPv6 (when the
+// kernel has IPv6) and a dual-stack TCP listener, all on one port.
+// service.sh only accepts this port from loopback and downstream interfaces
+// (iptables and ip6tables), so no modem interface can reach it.
+type dnsListeners struct {
+	udp  []udpListener
+	tcp  net.Listener
+	port int
+}
+
+// listenDNS opens the proxy's sockets on port (0: any free port).
+func listenDNS(port int) (*dnsListeners, error) {
+	pc4, err := net.ListenPacket("udp4", fmt.Sprintf(":%d", port))
 	if err != nil {
-		return nil, nil, fmt.Errorf("DNS UDP listen on %s: %w", addr, err)
+		return nil, fmt.Errorf("DNS UDP listen on port %d: %w", port, err)
 	}
-	l, err := net.Listen("tcp", fmt.Sprintf(":%d", pc.LocalAddr().(*net.UDPAddr).Port))
-	if err != nil {
-		pc.Close()
-		return nil, nil, fmt.Errorf("DNS TCP listen on %s: %w", addr, err)
+	d := &dnsListeners{port: pc4.LocalAddr().(*net.UDPAddr).Port}
+	v4 := ipv4.NewPacketConn(pc4)
+	d.udp = append(d.udp, udp4Listener{v4})
+	if err := v4.SetControlMessage(ipv4.FlagDst|ipv4.FlagInterface, true); err != nil {
+		d.Close()
+		return nil, fmt.Errorf("DNS UDP: IPv4 packet info: %w", err)
 	}
-	return pc, l, nil
+	// udp6 is IPv6-only, so it doesn't collide with the IPv4 socket.
+	if pc6, err := net.ListenPacket("udp6", fmt.Sprintf(":%d", d.port)); err == nil {
+		v6 := ipv6.NewPacketConn(pc6)
+		d.udp = append(d.udp, udp6Listener{v6})
+		if err := v6.SetControlMessage(ipv6.FlagDst|ipv6.FlagInterface, true); err != nil {
+			d.Close()
+			return nil, fmt.Errorf("DNS UDP: IPv6 packet info: %w", err)
+		}
+	} else {
+		logging.Logf("DNS UDP over IPv6 unavailable (IPv4 only): %v", err)
+	}
+	if d.tcp, err = net.Listen("tcp", fmt.Sprintf(":%d", d.port)); err != nil {
+		d.Close()
+		return nil, fmt.Errorf("DNS TCP listen on port %d: %w", d.port, err)
+	}
+	return d, nil
+}
+
+func (d *dnsListeners) serve() {
+	for _, u := range d.udp {
+		go serveDNSUDP(u)
+	}
+	go serveDNSTCP(d.tcp)
+}
+
+func (d *dnsListeners) Close() {
+	for _, u := range d.udp {
+		_ = u.Close()
+	}
+	if d.tcp != nil {
+		_ = d.tcp.Close()
+	}
 }
 
 func Start() {
-	pc, l, err := listenDNS(config.DNSPort)
+	d, err := listenDNS(config.DNSPort)
 	if err != nil {
 		logging.Logf("%v", err)
 		return
 	}
-	go serveDNSUDP(pc)
-	go serveDNSTCP(l)
+	d.serve()
 }

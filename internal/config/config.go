@@ -80,6 +80,7 @@ type Config struct {
 	WifiPowerSaveLock bool   `json:"WIFI_POWER_SAVE_LOCK"`
 	TcpLowLatency     bool   `json:"TCP_LOW_LATENCY"`
 	DohEnabled        bool   `json:"DOH_ENABLED"`
+	DohLocal          bool   `json:"DOH_LOCAL"`
 	DohProvider       string `json:"DOH_PROVIDER"`
 }
 
@@ -103,6 +104,7 @@ var Default = Config{
 	WifiPowerSaveLock: true,
 	TcpLowLatency:     true,
 	DohEnabled:        true,
+	DohLocal:          false,
 	DohProvider:       "cloudflare",
 }
 
@@ -205,6 +207,8 @@ func applyConfigValue(c *Config, k, v string) {
 		c.TcpLowLatency = parseBool(v)
 	case "DOH_ENABLED":
 		c.DohEnabled = parseBool(v)
+	case "DOH_LOCAL":
+		c.DohLocal = parseBool(v)
 	case "DOH_PROVIDER":
 		if _, ok := LookupDoHProvider(v); ok {
 			c.DohProvider = strings.ToLower(v)
@@ -260,9 +264,10 @@ BUFFERBLOAT_QOS=%t
 WIFI_POWER_SAVE_LOCK=%t
 TCP_LOW_LATENCY=%t
 DOH_ENABLED=%t
+DOH_LOCAL=%t
 DOH_PROVIDER=%s
 QUEUE_NUM=%d
-`, c.TargetTTL, c.TtlEngine, c.TcpSplit, c.SplitPos, c.SplitMode, c.SplitCuts, c.SplitDisorder, c.SplitExcludeApps, c.BlockQUIC, c.FakePacket, c.FakeTTL, c.FakeSNI, c.FakeFooling, c.BufferbloatQoS, c.WifiPowerSaveLock, c.TcpLowLatency, c.DohEnabled, c.DohProvider, c.QueueNum)
+`, c.TargetTTL, c.TtlEngine, c.TcpSplit, c.SplitPos, c.SplitMode, c.SplitCuts, c.SplitDisorder, c.SplitExcludeApps, c.BlockQUIC, c.FakePacket, c.FakeTTL, c.FakeSNI, c.FakeFooling, c.BufferbloatQoS, c.WifiPowerSaveLock, c.TcpLowLatency, c.DohEnabled, c.DohLocal, c.DohProvider, c.QueueNum)
 
 	return module.WriteFileAtomic(path, []byte(content), 0o644)
 }

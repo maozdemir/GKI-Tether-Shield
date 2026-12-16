@@ -67,6 +67,7 @@ func ApplyUpdate(base Config, update map[string]any) (Config, error) {
 		"WIFI_POWER_SAVE_LOCK": &next.WifiPowerSaveLock,
 		"TCP_LOW_LATENCY":      &next.TcpLowLatency,
 		"DOH_ENABLED":          &next.DohEnabled,
+		"DOH_LOCAL":            &next.DohLocal,
 	}
 	for key, field := range boolFields {
 		if v, ok := update[key]; ok {

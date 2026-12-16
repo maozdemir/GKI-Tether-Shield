@@ -315,6 +315,7 @@
             <option value="adguard">AdGuard</option>
           </select>
           <span class="hint" data-i18n="providerHint">The company that answers the lookups. Any of them is fine.</span><details class="more"><summary data-i18n="what">What it does</summary><div data-i18n="moreProvider"><p><b>Cloudflare</b>: fast, doesn't block anything. <b>Quad9</b>: blocks known dangerous websites, such as scams and viruses. <b>Google</b>: doesn't block anything. <b>AdGuard</b>: blocks most ads and trackers, but can break a few websites.</p><p>If websites stop loading, try a different one.</p></div></details></div>
+        <div class="opt" id="optDohLocal"><label for="dohLocalToggle" data-i18n="dohLocal">Also encrypt this phone's DNS</label><input type="checkbox" role="switch" class="switch" id="dohLocalToggle"><span class="hint" id="dohLocalHint" data-i18n="dohLocalHint">Off by default. Not needed while Android's Private DNS is on.</span><span class="risk" id="riskDohLocal" role="note" hidden data-i18n="riskDohLocal">If the shield's service stops, this phone can't open websites until it restarts (up to 10 seconds).</span><details class="more"><summary data-i18n="what">What it does</summary><div data-i18n="moreDohLocal"><p>Normally only devices on your hotspot use the encrypted DNS above. The phone's own apps follow Android's settings: with <b>Private DNS</b> set to a provider (Settings → Network → Private DNS), their lookups are already encrypted and this switch changes nothing.</p><p>With Private DNS off or on “Automatic”, the phone's lookups go unprotected to your carrier, which can see them and block websites by name. Turn this on to send them through the provider above as well.</p><p>VPN apps keep using their own DNS.</p></div></details></div>
 
         <h2 id="network" data-i18n="network">Network</h2>
         <p class="lede" data-i18n="networkLede">Speed, lag and battery while you share.</p>
@@ -521,7 +522,13 @@
  "appsFailed": "Uygulamalar listelenemedi. Birkaç saniye sonra tekrar deneyin.",
  "noMatch": "Eşleşen uygulama yok.",
  "namesOnly": "Uygulama adları burada alınamıyor, bu yüzden uygulamalar paket adıyla gösteriliyor.",
- "tooManyApps": "En fazla {max} uygulama ekleyebilirsiniz."
+ "tooManyApps": "En fazla {max} uygulama ekleyebilirsiniz.",
+ "dohLocal": "Bu telefonun DNS'ini de şifrele",
+ "dohLocalHint": "Varsayılan olarak kapalı. Android'in Özel DNS'i açıkken gerekmez.",
+ "riskDohLocal": "Kalkan servisi durursa bu telefon, servis yeniden başlayana kadar (en fazla 10 saniye) site açamaz.",
+ "moreDohLocal": "<p>Normalde yukarıdaki şifreli DNS'i yalnızca hotspot'unuzdaki cihazlar kullanır. Telefonun kendi uygulamaları Android'in ayarlarını izler: <b>Özel DNS</b> bir sağlayıcıya ayarlıysa (Ayarlar → Ağ → Özel DNS) sorguları zaten şifrelidir ve bu anahtar hiçbir şeyi değiştirmez.</p><p>Özel DNS kapalıysa ya da “Otomatik” ise telefonun sorguları korumasız olarak operatörünüze gider; operatör bunları görebilir ve siteleri adından engelleyebilir. Bunları da yukarıdaki sağlayıcı üzerinden göndermek için açın.</p><p>VPN uygulamaları kendi DNS'lerini kullanmaya devam eder.</p>",
+ "dohLocalNeedsDoh": "Yalnızca “DNS'i şifrele (DoH)” açıkken çalışır.",
+ "viaPhone": "{provider} üzerinden · hotspot ve bu telefon"
 }
   </script>
 
@@ -744,7 +751,7 @@
         } else {
           setPlanRow('rowDns', 'on', fmt(d.doh_queries), d.dns_fallback_queries
             ? t('viaFallbacks', 'Via {provider} · {n} plain fallbacks earlier', { provider, n: fmt(d.dns_fallback_queries) })
-            : t('via', 'Via {provider}', { provider }));
+            : d.doh_local ? t('viaPhone', 'Via {provider} · hotspot and this phone', { provider }) : t('via', 'Via {provider}', { provider }));
         }
       }
 
@@ -836,9 +843,10 @@
     // --- Settings ---
     const SWITCHES = {
       TCP_SPLIT: 'tcpSplitToggle', FAKE_PACKET: 'fakeToggle', SPLIT_DISORDER: 'disorderToggle', BLOCK_QUIC: 'quicToggle', DOH_ENABLED: 'dohToggle',
-      BUFFERBLOAT_QOS: 'qosToggle', WIFI_POWER_SAVE_LOCK: 'batteryGuardToggle', TCP_LOW_LATENCY: 'lowLatencyToggle'
+      BUFFERBLOAT_QOS: 'qosToggle', WIFI_POWER_SAVE_LOCK: 'batteryGuardToggle', TCP_LOW_LATENCY: 'lowLatencyToggle',
+      DOH_LOCAL: 'dohLocalToggle'
     };
-    const DEFAULT_OFF = new Set(['BLOCK_QUIC', 'FAKE_PACKET', 'SPLIT_DISORDER']);
+    const DEFAULT_OFF = new Set(['BLOCK_QUIC', 'FAKE_PACKET', 'SPLIT_DISORDER', 'DOH_LOCAL']);
     const isOn = (v) => v === true || v === '1' || v === 'true';
     let savedBody = null;
 
@@ -918,7 +926,8 @@
         'riskFooling': fooling !== '',
         'riskFakeTtl': byTtl && Number($('fakeTTL').value) > 8,
         'riskQuic': split && $('quicToggle').checked,
-        'riskDoh': !$('dohToggle').checked
+        'riskDoh': !$('dohToggle').checked,
+        'riskDohLocal': $('dohToggle').checked && $('dohLocalToggle').checked
       };
       for (const [id, on] of Object.entries(shown)) $(id).hidden = !on;
     }
@@ -952,6 +961,11 @@
       $('fakeSNI').disabled = !$('fakeToggle').checked;
       $('optProvider').setAttribute('aria-disabled', String(!$('dohToggle').checked));
       $('dohProvider').disabled = !$('dohToggle').checked;
+      const doh = $('dohToggle').checked;
+      $('optDohLocal').setAttribute('aria-disabled', String(!doh));
+      $('dohLocalToggle').disabled = !doh;
+      $('dohLocalHint').textContent = doh ? t('dohLocalHint', "Off by default. Not needed while Android's Private DNS is on.")
+        : t('dohLocalNeedsDoh', 'Only works while “Encrypt DNS (DoH)” is on.');
       syncRisks(split, faking, byTtl);
       syncIncluded();
     }

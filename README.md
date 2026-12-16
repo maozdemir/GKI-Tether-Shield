@@ -106,6 +106,7 @@ Lastly, legacy userspace daemons ran a single-threaded queue and modified payloa
 - **Automatic Fallback:** if DoH fails (or DoH is switched off), queries fall back to plain UDP `1.1.1.1:53` so name resolution keeps working. Fallback queries are **not encrypted**; the dashboard counts them and warns while DoH is failing.
 - Cached answers report their remaining TTL, so clients never cache longer than the record allows.
 - **Zero Configuration:** Tethered devices require no manual DNS setup.
+- **The phone itself (optional, `DOH_LOCAL=1`):** by default only hotspot clients use the proxy; the phone's own apps follow Android's Private DNS, which already encrypts their lookups when set. With Private DNS off or on "Automatic", turn on **Also encrypt this phone's DNS** to send the phone's plain port-53 lookups through the proxy too. VPNs' DNS and Private DNS (port 853) are left alone, and the redirect is removed whenever the daemon isn't running.
 
 ### 4. 🎮 Anti-Bufferbloat Fair Queueing (`fq_codel` QoS)
 - Applies Fair Queueing with Controlled Delay (`fq_codel`) on the hotspot interfaces and the actual uplink (taken from Android's tethering NAT rule) while the hotspot is active, so several clients share the link fairly, and removes it afterwards.
@@ -205,6 +206,7 @@ QUEUE_NUM=6464
 
 # Transparent Encrypted DNS (DNS-over-HTTPS)
 DOH_ENABLED=1
+DOH_LOCAL=0           # 1 = the phone's own lookups too (not needed with Private DNS)
 # Options: cloudflare, quad9, google, adguard
 DOH_PROVIDER=cloudflare
 

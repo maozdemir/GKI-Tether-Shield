@@ -370,3 +370,23 @@ func TestShippedConfigMatchesDefaults(t *testing.T) {
 		t.Fatalf("config.conf:\n%+v\ndefaults:\n%+v", got, Default)
 	}
 }
+
+func TestDohLocalSetting(t *testing.T) {
+	if Default.DohLocal {
+		t.Fatal("DOH_LOCAL must default to off")
+	}
+	if c := Parse(Default, strings.NewReader("DOH_LOCAL=1\n")); !c.DohLocal {
+		t.Fatal("DOH_LOCAL=1 not parsed")
+	}
+	next, err := ApplyUpdate(Default, map[string]any{"DOH_LOCAL": "1"})
+	if err != nil || !next.DohLocal {
+		t.Fatalf("API update: %+v, %v", next.DohLocal, err)
+	}
+	path := filepath.Join(t.TempDir(), "config.conf")
+	if err := SaveFile(path, next); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadFile(path, Default); !got.DohLocal {
+		t.Fatal("DOH_LOCAL lost in a save and load")
+	}
+}

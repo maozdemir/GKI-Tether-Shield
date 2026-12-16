@@ -149,6 +149,36 @@ setup_dns_rules() {
     done
 }
 
+# apply_local_dns: with DOH_LOCAL (and DoH) on, the phone's own plain DNS
+# (port 53) is redirected to the proxy too. Skipped: lookups to the phone
+# itself (local resolvers, tethering DNS), VPNs' own DNS, and the daemon's
+# plain fallback queries, which carry the inject mark (a uid can't tell them
+# apart: netd sends every app's lookups as root, like the daemon). Only while
+# the daemon runs, so a stopped daemon doesn't take the phone's DNS with it.
+# Android's Private DNS uses port 853 and is never redirected.
+DNS_OUT_CHAIN=tshield_dns_out
+LOCAL_DNS_APPLIED=""
+apply_local_dns() {
+    local_dns=0
+    if conf_enabled DOH_LOCAL 0 && conf_enabled DOH_ENABLED 1 && pidof tether_shield >/dev/null; then
+        local_dns=1
+    fi
+    [ "$local_dns" = "$LOCAL_DNS_APPLIED" ] && return 0
+    for ipt in iptables ip6tables; do
+        $ipt -t nat -N $DNS_OUT_CHAIN 2>/dev/null || $ipt -t nat -L $DNS_OUT_CHAIN -n >/dev/null 2>&1 || continue
+        $ipt -t nat -F $DNS_OUT_CHAIN
+        $ipt -t nat -C OUTPUT -j $DNS_OUT_CHAIN 2>/dev/null || $ipt -t nat -I OUTPUT -j $DNS_OUT_CHAIN
+        [ "$local_dns" = 1 ] || continue
+        $ipt -t nat -A $DNS_OUT_CHAIN -o lo -j RETURN
+        $ipt -t nat -A $DNS_OUT_CHAIN -o tun+ -j RETURN
+        $ipt -t nat -A $DNS_OUT_CHAIN -m mark --mark 0x40000000/0xffe00000 -j RETURN
+        for proto in udp tcp; do
+            $ipt -t nat -A $DNS_OUT_CHAIN -p $proto --dport 53 -j REDIRECT --to-ports 53545
+        done
+    done
+    LOCAL_DNS_APPLIED="$local_dns"
+}
+
 # Daemon messages go to $MODDIR/daemon.log (size-capped by the daemon).
 # Raw stderr (e.g. a Go crash trace) goes to daemon.stderr, truncated on each
 # start so a crash loop cannot fill the disk; it keeps the last run's trace.
@@ -410,6 +440,8 @@ PKG_STAMP="$MODDIR/.packages_applied"
         # crash); restart it so TTL fixing and DNS don't silently stop.
         # At most one restart per tick, so a crash loop can't spin the CPU.
         pidof tether_shield >/dev/null || start_daemon
+        # Follows DOH_LOCAL / DOH_ENABLED and whether the daemon is up.
+        apply_local_dns
 
         # TTL engine switched (eBPF attached, or fell back / turned off):
         # rebuild the queue rules to match.

@@ -122,3 +122,85 @@ func TestServiceRulesSkipExcludedApps(t *testing.T) {
 		t.Fatalf("empty SPLIT_EXCLUDE_APPS still excludes: %s", rules[i])
 	}
 }
+
+// localDNSRules runs service.sh's apply_local_dns twice with conf as
+// config.conf, iptables stubbed and the daemon running or not, and returns
+// the iptables calls of each run.
+func localDNSRules(t *testing.T, conf string, daemonUp bool) (first, second []string) {
+	t.Helper()
+	src, err := os.ReadFile("../../service.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := "CONF=\"$1\"\n"
+	for _, name := range []string{"DNS_OUT_CHAIN", "LOCAL_DNS_APPLIED"} {
+		script += string(regexp.MustCompile(`(?m)^`+name+`=[^#\n]*`).Find(src)) + "\n"
+	}
+	for _, name := range []string{"conf_enabled", "apply_local_dns"} {
+		body := regexp.MustCompile(`(?ms)^` + name + `\(\) \{.*?^\}`).Find(src)
+		if body == nil {
+			t.Fatalf("service.sh has no function %s", name)
+		}
+		script += string(body) + "\n"
+	}
+	up := "1"
+	if daemonUp {
+		up = "0"
+	}
+	script += `iptables() { echo "iptables $*"; case "$*" in *" -C "*) return 1 ;; esac; return 0; }
+ip6tables() { echo "ip6tables $*"; case "$*" in *" -C "*) return 1 ;; esac; return 0; }
+pidof() { return ` + up + `; }
+apply_local_dns
+echo ---
+apply_local_dns
+`
+	path := filepath.Join(t.TempDir(), "config.conf")
+	if err := os.WriteFile(path, []byte(conf), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command("sh", "-c", script, "sh", path).CombinedOutput()
+	if err != nil {
+		t.Fatalf("apply_local_dns: %v\n%s", err, out)
+	}
+	runs := strings.SplitN(string(out), "---\n", 2)
+	return strings.Split(runs[0], "\n"), strings.Split(strings.TrimSpace(runs[1]), "\n")
+}
+
+// DOH_LOCAL redirects the phone's own port-53 lookups to the proxy, except
+// the proxy's own plain queries (marked), which would otherwise loop.
+func TestServiceRulesRedirectPhoneDNSWithDohLocal(t *testing.T) {
+	rules, again := localDNSRules(t, "DOH_LOCAL=1\n", true)
+	mark := fmt.Sprintf("-m mark --mark %#x/%#x -j RETURN", netif.InjectMark, netif.InjectMarkMask)
+	for _, ipt := range []string{"iptables", "ip6tables"} {
+		hook := indexOfRule(rules, ipt+" -t nat -I OUTPUT -j tshield_dns_out")
+		skipMark := indexOfRule(rules, ipt+" -t nat -A tshield_dns_out "+mark)
+		skipLo := indexOfRule(rules, ipt+" -t nat -A tshield_dns_out -o lo -j RETURN")
+		for _, proto := range []string{"udp", "tcp"} {
+			redirect := indexOfRule(rules, ipt+" -t nat -A tshield_dns_out -p "+proto+" --dport 53 -j REDIRECT --to-ports 53545")
+			if hook < 0 || skipMark < 0 || skipLo < 0 || redirect < skipMark || redirect < skipLo {
+				t.Fatalf("%s %s: hook %d, mark skip %d, lo skip %d, redirect %d:\n%s",
+					ipt, proto, hook, skipMark, skipLo, redirect, strings.Join(rules, "\n"))
+			}
+		}
+	}
+	if len(again) != 1 || again[0] != "" {
+		t.Fatalf("an unchanged setting rewrote the rules:\n%s", strings.Join(again, "\n"))
+	}
+
+	for name, c := range map[string]struct {
+		conf string
+		up   bool
+	}{
+		"off by default": {"", true},
+		"DoH off":        {"DOH_LOCAL=1\nDOH_ENABLED=0\n", true},
+		"daemon down":    {"DOH_LOCAL=1\n", false},
+	} {
+		rules, _ := localDNSRules(t, c.conf, c.up)
+		if i := indexOfRule(rules, "REDIRECT"); i >= 0 {
+			t.Errorf("%s: phone DNS redirected: %s", name, rules[i])
+		}
+		if indexOfRule(rules, "iptables -t nat -F tshield_dns_out") < 0 {
+			t.Errorf("%s: old redirect rules not flushed:\n%s", name, strings.Join(rules, "\n"))
+		}
+	}
+}

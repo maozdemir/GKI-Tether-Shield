@@ -160,6 +160,7 @@ func StatsHandler(info Info) http.HandlerFunc {
 			"fake_packets":         atomic.LoadUint64(&stats.FakePackets),
 			"bufferbloat_qos":      c.BufferbloatQoS,
 			"doh_enabled":          c.DohEnabled,
+			"doh_local":            c.DohLocal,
 			"doh_provider":         c.DohProvider,
 			"version":              info.Version,
 			"version_code":         info.VersionCode,

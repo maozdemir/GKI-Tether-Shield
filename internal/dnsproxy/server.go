@@ -15,10 +15,12 @@ import (
 	"net/http"
 	"os"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/maozdemir/GKI-Tether-Shield/internal/config"
 	"github.com/maozdemir/GKI-Tether-Shield/internal/logging"
+	"github.com/maozdemir/GKI-Tether-Shield/internal/netif"
 	"github.com/maozdemir/GKI-Tether-Shield/internal/stats"
 )
 
@@ -112,6 +114,27 @@ var plainDNSUpstream = "1.1.1.1:53"
 
 const plainDNSTimeout = 2 * time.Second
 
+// plainDialer marks its sockets with netif.InjectMark. With DOH_LOCAL,
+// service.sh redirects the phone's own port-53 traffic to this proxy and
+// skips marked packets, so the proxy's plain queries are not sent back to it.
+// Marking needs root (CAP_NET_ADMIN); without it (tests) the socket is
+// left unmarked.
+var plainDialer = &net.Dialer{
+	Timeout: plainDNSTimeout,
+	Control: func(network, address string, c syscall.RawConn) error {
+		return c.Control(func(fd uintptr) {
+			if err := syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_MARK, netif.InjectMark); err != nil &&
+				os.Geteuid() == 0 {
+				if ok, _ := markLogLimiter.Allow(time.Now()); ok {
+					logging.Logf("mark plain DNS socket: %v", err)
+				}
+			}
+		})
+	},
+}
+
+var markLogLimiter = logging.NewLimiter(1, time.Hour)
+
 // resolvePlainUDP sends query to plainDNSUpstream and returns the first
 // reply whose transaction ID matches and has the QR (response) bit set, so
 // stray or spoofed datagrams are ignored.
@@ -119,7 +142,7 @@ func resolvePlainUDP(query []byte) ([]byte, error) {
 	if len(query) < 12 {
 		return nil, fmt.Errorf("query too short")
 	}
-	conn, err := net.DialTimeout("udp", plainDNSUpstream, plainDNSTimeout)
+	conn, err := plainDialer.Dial("udp", plainDNSUpstream)
 	if err != nil {
 		return nil, fmt.Errorf("dial %s: %w", plainDNSUpstream, err)
 	}

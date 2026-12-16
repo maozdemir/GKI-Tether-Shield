@@ -1,5 +1,14 @@
 # 🛡️ GKI-Tether-Shield Changelog
 
+## Version 4.4
+* **Keep Apps' Handshakes Unsplit**: `SPLIT_EXCLUDE_APPS` lists apps whose web handshakes are never split, for servers that refuse a split TLS handshake. İşCep is excluded by default. The WebUI has an app picker for it, with search and app icons.
+* **Encrypted DNS for the Phone Itself**: `DOH_LOCAL` sends the phone's own DNS through the DoH proxy too, not only the hotspot clients'.
+* **Fewer Dropped Connections**: Handshake splitting and decoys now skip segments that open or close a connection (TCP Fast Open, FIN), which they used to break. Idle tethered connections keep the kernel's connection-tracking timeouts instead of losing their NAT entry after 2 hours (TCP) or 60 seconds (UDP).
+* **Fair Queueing on Hotspot Links Only**: `fq_codel` no longer runs on the mobile-data connection, where the modem's uplink stalls made it drop packets that were fine. Hotspot links keep it.
+* **IPv6 and VoLTE Safe**: Both TTL engines leave Neighbor Discovery (hop limit 255) and hop-limit-1 traffic as they are, so the carrier's router keeps answering on IPv6 connections such as IMS.
+* **Faster DNS Failures**: When no DNS upstream answers, clients get an immediate SERVFAIL instead of waiting for their own timeout.
+* **Split Failure Counter**: `ttlshield status` reports `split_send_errors`, handshake pieces the kernel refused to send.
+
 ## Version 4.3
 * **More TLS Desync Options**: Split TLS handshakes at custom positions, including within the SNI, send pieces out of order, and optionally block QUIC so browsers use TCP splitting.
 * **Configurable Fake Packets**: Optionally send a decoy handshake before the real one, with configurable host name, TTL and fooling methods.

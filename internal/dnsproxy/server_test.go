@@ -14,6 +14,7 @@ import (
 
 	"github.com/maozdemir/GKI-Tether-Shield/internal/config"
 	"github.com/maozdemir/GKI-Tether-Shield/internal/stats"
+	"golang.org/x/net/dns/dnsmessage"
 )
 
 // dnsQuery returns a minimal A query for example.com with the given ID.
@@ -215,5 +216,44 @@ func TestFallbackAndPlainQueriesAreCounted(t *testing.T) {
 	}
 	if got := atomic.LoadUint64(&stats.DNSFallbackQueries) - fallbackBefore; got != 1 {
 		t.Fatal("DoH switched off must not count as a fallback")
+	}
+}
+
+// When DoH and the plain fallback both fail, the client gets a SERVFAIL for
+// its query right away instead of waiting out its own timeout.
+func TestDNSAnswersServFailWhenEveryUpstreamFails(t *testing.T) {
+	clearDNSCache(t)
+	dead, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := dead.LocalAddr().String()
+	dead.Close() // nothing listens: the plain query is refused at once
+	withPlainUpstream(t, addr)
+	withDoHQuery(t, func([]byte) ([]byte, error) { return nil, errors.New("doh down") })
+	withDoHEnabled(t, true)
+
+	q := dnsQuery(0x4242)
+	start := time.Now()
+	resp := answerDNS(q)
+	if time.Since(start) > time.Second {
+		t.Fatalf("took %v", time.Since(start))
+	}
+	var p dnsmessage.Parser
+	h, err := p.Start(resp)
+	if err != nil {
+		t.Fatalf("SERVFAIL does not parse: %v", err)
+	}
+	if h.ID != 0x4242 || !h.Response || !h.RecursionDesired || h.RCode != dnsmessage.RCodeServerFailure {
+		t.Fatalf("header %+v", h)
+	}
+	if question, err := p.Question(); err != nil || question.Name.String() != "example.com." {
+		t.Fatalf("question %v, %v", question, err)
+	}
+
+	for name, junk := range map[string][]byte{"short": {1, 2, 3}, "a response": answerFor(q)} {
+		if servFail(junk) != nil {
+			t.Errorf("%s: must get no reply", name)
+		}
 	}
 }

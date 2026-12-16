@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/maozdemir/GKI-Tether-Shield/internal/apps"
 	"github.com/maozdemir/GKI-Tether-Shield/internal/config"
 	"github.com/maozdemir/GKI-Tether-Shield/internal/logging"
 	"github.com/maozdemir/GKI-Tether-Shield/internal/module"
@@ -21,7 +22,8 @@ import (
 	"github.com/maozdemir/GKI-Tether-Shield/internal/ttlengine"
 )
 
-const maxConfigBodyBytes = 4096
+// Room for SPLIT_EXCLUDE_APPS at its 64 apps.
+const maxConfigBodyBytes = 8192
 
 // Info is what package main knows and the dashboard needs.
 type Info struct {
@@ -141,6 +143,7 @@ func StatsHandler(info Info) http.HandlerFunc {
 			"ttl_engine_setting":   c.TtlEngine,
 			"ttl_engine_error":     engineErr,
 			"tcp_split_packets":    atomic.LoadUint64(&stats.TCPSplitPkts),
+			"split_send_errors":    atomic.LoadUint64(&stats.SplitSendErrors),
 			"doh_queries":          atomic.LoadUint64(&stats.DoHQueries),
 			"dns_cache_hits":       atomic.LoadUint64(&stats.DNSCacheHits),
 			"dns_fallback_queries": atomic.LoadUint64(&stats.DNSFallbackQueries),
@@ -154,9 +157,11 @@ func StatsHandler(info Info) http.HandlerFunc {
 			"fake_sni":             c.FakeSNI,
 			"fake_fooling":         c.FakeFooling,
 			"split_disorder":       c.SplitDisorder,
+			"split_exclude_apps":   c.SplitExcludeApps,
 			"fake_packets":         atomic.LoadUint64(&stats.FakePackets),
 			"bufferbloat_qos":      c.BufferbloatQoS,
 			"doh_enabled":          c.DohEnabled,
+			"doh_local":            c.DohLocal,
 			"doh_provider":         c.DohProvider,
 			"version":              info.Version,
 			"version_code":         info.VersionCode,
@@ -188,6 +193,26 @@ func indexHandler(token string, embedded []byte) http.HandlerFunc {
 	}
 }
 
+// appsHandler serves GET /api/apps: the installed apps, for the dashboard's
+// picker of apps whose handshakes are never split.
+func appsHandler(list func() ([]apps.App, error)) http.HandlerFunc {
+	return requireTrustedLocal(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", "GET")
+			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		installed, err := list()
+		if err != nil {
+			logging.Logf("list apps: %v", err)
+			writeJSONError(w, http.StatusInternalServerError, "can't list the installed apps")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(installed)
+	})
+}
+
 // Start serves the dashboard and API on loopback in the background.
 func Start(info Info) {
 	token, err := createWebUIToken()
@@ -201,6 +226,7 @@ func Start(info Info) {
 	mux.HandleFunc("/", requireTrustedLocal(indexHandler(token, info.Page)))
 	mux.HandleFunc("/api/stats", requireTrustedLocal(StatsHandler(info)))
 	mux.HandleFunc("/api/config", configHandler(module.ConfigPath, auth.allowed))
+	mux.HandleFunc("/api/apps", appsHandler(apps.List))
 
 	srv := &http.Server{
 		Addr:              fmt.Sprintf("127.0.0.1:%d", config.WebPort),

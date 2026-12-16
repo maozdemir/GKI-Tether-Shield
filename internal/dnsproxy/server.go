@@ -15,11 +15,14 @@ import (
 	"net/http"
 	"os"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/maozdemir/GKI-Tether-Shield/internal/config"
 	"github.com/maozdemir/GKI-Tether-Shield/internal/logging"
+	"github.com/maozdemir/GKI-Tether-Shield/internal/netif"
 	"github.com/maozdemir/GKI-Tether-Shield/internal/stats"
+	"golang.org/x/net/dns/dnsmessage"
 )
 
 const dohMaxResponseBytes = 64 * 1024
@@ -112,6 +115,27 @@ var plainDNSUpstream = "1.1.1.1:53"
 
 const plainDNSTimeout = 2 * time.Second
 
+// plainDialer marks its sockets with netif.InjectMark. With DOH_LOCAL,
+// service.sh redirects the phone's own port-53 traffic to this proxy and
+// skips marked packets, so the proxy's plain queries are not sent back to it.
+// Marking needs root (CAP_NET_ADMIN); without it (tests) the socket is
+// left unmarked.
+var plainDialer = &net.Dialer{
+	Timeout: plainDNSTimeout,
+	Control: func(network, address string, c syscall.RawConn) error {
+		return c.Control(func(fd uintptr) {
+			if err := syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_MARK, netif.InjectMark); err != nil &&
+				os.Geteuid() == 0 {
+				if ok, _ := markLogLimiter.Allow(time.Now()); ok {
+					logging.Logf("mark plain DNS socket: %v", err)
+				}
+			}
+		})
+	},
+}
+
+var markLogLimiter = logging.NewLimiter(1, time.Hour)
+
 // resolvePlainUDP sends query to plainDNSUpstream and returns the first
 // reply whose transaction ID matches and has the QR (response) bit set, so
 // stray or spoofed datagrams are ignored.
@@ -119,7 +143,7 @@ func resolvePlainUDP(query []byte) ([]byte, error) {
 	if len(query) < 12 {
 		return nil, fmt.Errorf("query too short")
 	}
-	conn, err := net.DialTimeout("udp", plainDNSUpstream, plainDNSTimeout)
+	conn, err := plainDialer.Dial("udp", plainDNSUpstream)
 	if err != nil {
 		return nil, fmt.Errorf("dial %s: %w", plainDNSUpstream, err)
 	}
@@ -166,6 +190,45 @@ func resolveFallback(query []byte, dohErr error) ([]byte, error) {
 	return resolvePlainUDP(query)
 }
 
+// answerDNS resolves query, or returns a SERVFAIL for it when no upstream
+// answered. Without a reply the client would wait out its own timeout
+// (several seconds per attempt) before trying again; SERVFAIL lets it move
+// on at once. nil means the query was not even a parsable DNS query.
+func answerDNS(query []byte) []byte {
+	if resp, err := resolveDNS(query); err == nil && len(resp) > 0 {
+		return resp
+	}
+	return servFail(query)
+}
+
+// servFail builds a SERVFAIL response echoing query's ID, opcode, RD bit
+// and question.
+func servFail(query []byte) []byte {
+	var p dnsmessage.Parser
+	h, err := p.Start(query)
+	if err != nil || h.Response {
+		return nil
+	}
+	b := dnsmessage.NewBuilder(nil, dnsmessage.Header{
+		ID:                 h.ID,
+		Response:           true,
+		OpCode:             h.OpCode,
+		RecursionDesired:   h.RecursionDesired,
+		RecursionAvailable: true,
+		RCode:              dnsmessage.RCodeServerFailure,
+	})
+	if q, err := p.Question(); err == nil {
+		if b.StartQuestions() != nil || b.Question(q) != nil {
+			return nil
+		}
+	}
+	resp, err := b.Finish()
+	if err != nil {
+		return nil
+	}
+	return resp
+}
+
 const (
 	maxConcurrentDNSQueries = 256
 	maxConcurrentDNSConns   = 64
@@ -205,7 +268,7 @@ func serveDNSUDP(conn net.PacketConn) {
 		q := append([]byte(nil), buf[:n]...)
 		go func(target net.Addr) {
 			defer func() { <-dnsQuerySlots }()
-			if resp, err := resolveDNS(q); err == nil && len(resp) > 0 {
+			if resp := answerDNS(q); len(resp) > 0 {
 				_, _ = conn.WriteTo(resp, target)
 			}
 		}(clientAddr)
@@ -226,8 +289,8 @@ func serveDNSTCPConn(c net.Conn) {
 	if _, err := io.ReadFull(c, q); err != nil {
 		return
 	}
-	resp, err := resolveDNS(q)
-	if err != nil || len(resp) == 0 || len(resp) > 0xffff {
+	resp := answerDNS(q)
+	if len(resp) == 0 || len(resp) > 0xffff {
 		return
 	}
 	out := binary.BigEndian.AppendUint16(nil, uint16(len(resp)))

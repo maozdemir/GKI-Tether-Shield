@@ -37,8 +37,9 @@ func ApplyUpdate(base Config, update map[string]any) (Config, error) {
 		field     *string
 		normalize func(string) (string, error)
 	}{
-		"SPLIT_CUTS":   {&next.SplitCuts, normalizeCuts},
-		"FAKE_FOOLING": {&next.FakeFooling, normalizeFooling},
+		"SPLIT_CUTS":         {&next.SplitCuts, normalizeCuts},
+		"FAKE_FOOLING":       {&next.FakeFooling, normalizeFooling},
+		"SPLIT_EXCLUDE_APPS": {&next.SplitExcludeApps, normalizeApps},
 	} {
 		if v, ok := update[key]; ok {
 			s, _ := v.(string)
@@ -66,6 +67,7 @@ func ApplyUpdate(base Config, update map[string]any) (Config, error) {
 		"WIFI_POWER_SAVE_LOCK": &next.WifiPowerSaveLock,
 		"TCP_LOW_LATENCY":      &next.TcpLowLatency,
 		"DOH_ENABLED":          &next.DohEnabled,
+		"DOH_LOCAL":            &next.DohLocal,
 	}
 	for key, field := range boolFields {
 		if v, ok := update[key]; ok {

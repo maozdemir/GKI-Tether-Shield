@@ -64,16 +64,16 @@ settings put global tether_entitlement_check_state 0 2>/dev/null
 # 2. Kernel Default TTL & Hop Limit
 apply_default_ttl
 
-# 3. High-Performance Anti-Bufferbloat & P2P Conntrack Sysctls
-conf_enabled BUFFERBLOAT_QOS 1 && sysctl -w net.core.default_qdisc=fq_codel 2>/dev/null
+# 3. Network Sysctls
+# fq_codel is not made the default qdisc: that would put it on the cellular
+# interfaces too (see section 8). Conntrack timeouts keep the kernel
+# defaults: shorter ones drop the NAT entry of an idle tethered connection,
+# so a server speaking first after the idle time (push, chat, SSH) is reset.
 # TCP low-latency sysctls are applied by the loop in section 8 (TCP_LOW_LATENCY)
 sysctl -w net.ipv4.tcp_ecn=0 2>/dev/null
 sysctl -w net.core.netdev_max_backlog=8192 2>/dev/null
 sysctl -w net.ipv4.tcp_fastopen=3 2>/dev/null
 sysctl -w net.netfilter.nf_conntrack_max=262144 2>/dev/null
-sysctl -w net.netfilter.nf_conntrack_udp_timeout=30 2>/dev/null
-sysctl -w net.netfilter.nf_conntrack_udp_timeout_stream=60 2>/dev/null
-sysctl -w net.netfilter.nf_conntrack_tcp_timeout_established=7200 2>/dev/null
 
 until [ "$(getprop sys.boot_completed)" = 1 ]; do
     sleep 1
@@ -147,6 +147,36 @@ setup_dns_rules() {
         $ipt -t nat -C PREROUTING -j $DNS_NAT_CHAIN 2>/dev/null ||
             $ipt -t nat -A PREROUTING -j $DNS_NAT_CHAIN
     done
+}
+
+# apply_local_dns: with DOH_LOCAL (and DoH) on, the phone's own plain DNS
+# (port 53) is redirected to the proxy too. Skipped: lookups to the phone
+# itself (local resolvers, tethering DNS), VPNs' own DNS, and the daemon's
+# plain fallback queries, which carry the inject mark (a uid can't tell them
+# apart: netd sends every app's lookups as root, like the daemon). Only while
+# the daemon runs, so a stopped daemon doesn't take the phone's DNS with it.
+# Android's Private DNS uses port 853 and is never redirected.
+DNS_OUT_CHAIN=tshield_dns_out
+LOCAL_DNS_APPLIED=""
+apply_local_dns() {
+    local_dns=0
+    if conf_enabled DOH_LOCAL 0 && conf_enabled DOH_ENABLED 1 && pidof tether_shield >/dev/null; then
+        local_dns=1
+    fi
+    [ "$local_dns" = "$LOCAL_DNS_APPLIED" ] && return 0
+    for ipt in iptables ip6tables; do
+        $ipt -t nat -N $DNS_OUT_CHAIN 2>/dev/null || $ipt -t nat -L $DNS_OUT_CHAIN -n >/dev/null 2>&1 || continue
+        $ipt -t nat -F $DNS_OUT_CHAIN
+        $ipt -t nat -C OUTPUT -j $DNS_OUT_CHAIN 2>/dev/null || $ipt -t nat -I OUTPUT -j $DNS_OUT_CHAIN
+        [ "$local_dns" = 1 ] || continue
+        $ipt -t nat -A $DNS_OUT_CHAIN -o lo -j RETURN
+        $ipt -t nat -A $DNS_OUT_CHAIN -o tun+ -j RETURN
+        $ipt -t nat -A $DNS_OUT_CHAIN -m mark --mark 0x40000000/0xffe00000 -j RETURN
+        for proto in udp tcp; do
+            $ipt -t nat -A $DNS_OUT_CHAIN -p $proto --dport 53 -j REDIRECT --to-ports 53545
+        done
+    done
+    LOCAL_DNS_APPLIED="$local_dns"
 }
 
 # Daemon messages go to $MODDIR/daemon.log (size-capped by the daemon).
@@ -228,17 +258,77 @@ setup_queue_rules() {
             ip6tables -t mangle -D $CHAIN -j NFQUEUE $QUEUE_TARGET 2>/dev/null
     fi
 
+    # The flushes above removed the per-app skip rules: add them back first.
+    SKIP_UIDS_APPLIED=""
+    apply_split_exclusions
+
     for ipt in iptables ip6tables; do
         $ipt -t mangle -N $WAN_CHAIN 2>/dev/null
         $ipt -t mangle -F $WAN_CHAIN
         for iface in $DOWNSTREAM_IFACES; do
             $ipt -t mangle -A $WAN_CHAIN -o "$iface" -j RETURN
         done
+        # Link-scoped control traffic keeps its TTL / hop limit (as in the
+        # eBPF engine): 1 is meant to stop at the next hop (MLD, traceroute)
+        # and routers ignore Neighbor Discovery sent with anything but 255.
+        if [ "$ipt" = iptables ]; then
+            $ipt -t mangle -A $WAN_CHAIN -m ttl --ttl-eq 1 -j RETURN 2>/dev/null
+        else
+            $ipt -t mangle -A $WAN_CHAIN -m hl --hl-eq 1 -j RETURN 2>/dev/null
+            $ipt -t mangle -A $WAN_CHAIN -p ipv6-icmp -m hl --hl-eq 255 -j RETURN 2>/dev/null
+        fi
         $ipt -t mangle -A $WAN_CHAIN -m mark --mark 0x40000000/0xffe00000 -j RETURN
         $ipt -t mangle -A $WAN_CHAIN -j $CHAIN
         $ipt -t mangle -C POSTROUTING -j $WAN_CHAIN 2>/dev/null ||
             $ipt -t mangle -A POSTROUTING -j $WAN_CHAIN
     done
+}
+
+# Apps whose web handshakes are never split (SPLIT_EXCLUDE_APPS): some
+# servers, such as İşCep's (İşbank), refuse a TLS handshake that arrives in
+# pieces. Their port 80/443 packets RETURN from tshield_out before the DPI
+# rule. Only the phone's own apps can be matched (by UID), not hotspot clients.
+# UIDs come from packages.list (app ID) and the users in /data/user (a
+# secondary user's UID is user * 100000 + app ID).
+PACKAGES_LIST=/data/system/packages.list
+USER_DATA_DIR=/data/user
+SKIP_MATCH="-p tcp -m multiport --dports 80,443 -m owner --uid-owner"
+SKIP_UIDS_APPLIED=""
+
+# resolve_split_exclusions: sets SKIP_UIDS to the UIDs of the excluded apps.
+resolve_split_exclusions() {
+    SKIP_UIDS=""
+    conf_value SPLIT_EXCLUDE_APPS com.pozitron.iscep
+    apps=",$(printf %s "$CONF_VALUE" | tr -d " \t"),"
+    [ "$apps" = ",," ] && return 0
+    [ -r "$PACKAGES_LIST" ] || return 0
+    while read -r name appid rest; do
+        case "$apps" in *",$name,"*) ;; *) continue ;; esac
+        case "$appid" in ''|*[!0-9]*) continue ;; esac
+        for dir in "$USER_DATA_DIR"/*; do
+            user="${dir##*/}"
+            case "$user" in ''|*[!0-9]*) continue ;; esac
+            uid=$((user * 100000 + appid))
+            case " $SKIP_UIDS " in *" $uid "*) ;; *) SKIP_UIDS="$SKIP_UIDS $uid" ;; esac
+        done
+    done < "$PACKAGES_LIST"
+}
+
+# apply_split_exclusions: brings the skip rules in tshield_out in line with
+# SPLIT_EXCLUDE_APPS, adding new ones before removing old ones.
+apply_split_exclusions() {
+    resolve_split_exclusions
+    for ipt in iptables ip6tables; do
+        for uid in $SKIP_UIDS; do
+            case " $SKIP_UIDS_APPLIED " in *" $uid "*) continue ;; esac
+            $ipt -t mangle -I $CHAIN 1 $SKIP_MATCH "$uid" -j RETURN
+        done
+        for uid in $SKIP_UIDS_APPLIED; do
+            case " $SKIP_UIDS " in *" $uid "*) continue ;; esac
+            $ipt -t mangle -D $CHAIN $SKIP_MATCH "$uid" -j RETURN 2>/dev/null
+        done
+    done
+    SKIP_UIDS_APPLIED="$SKIP_UIDS"
 }
 
 # Upgrade cleanup: v3.6 jumped to tshield_out from POSTROUTING for rmnet+
@@ -314,22 +404,9 @@ scan_ifaces() {
     done
 }
 
-# find_upstreams NAT_RULES: sets UPSTREAM_IFACES to the "-o <iface>" of
-# Android's tethering MASQUERADE rules, i.e. the real uplink on any SoC.
-find_upstreams() {
-    UPSTREAM_IFACES=""
-    want=0
-    set -f
-    for word in $1; do
-        [ "$want" = 1 ] && UPSTREAM_IFACES="$UPSTREAM_IFACES $word"
-        if [ "$word" = "-o" ]; then want=1; else want=0; fi
-    done
-    set +f
-}
-
-# qos_attach IFACE: puts fq_codel on IFACE. A multi-queue link (root "mq")
-# keeps mq and gets fq_codel on each queue, so per-queue flow control (e.g.
-# Qualcomm's per-bearer queues) still works; others get it as the root.
+# qos_attach IFACE: puts fq_codel on IFACE (hotspot links only). A
+# multi-queue link (root "mq") keeps mq and gets fq_codel on each queue, so
+# per-queue flow control still works; others get it as the root.
 # Undo is "tc qdisc del dev IFACE root", which restores the kernel default.
 qos_attach() {
     case "$(tc qdisc show dev "$1" root 2>/dev/null)" in
@@ -345,6 +422,9 @@ qos_attach() {
 
 CONF_STAMP="$MODDIR/.config_applied"
 : > "$CONF_STAMP"
+# packages.list changes when an app is installed, updated or removed.
+PKG_STAMP="$MODDIR/.packages_applied"
+: > "$PKG_STAMP"
 
 (
     applied=""      # state fingerprint last applied
@@ -356,6 +436,8 @@ CONF_STAMP="$MODDIR/.config_applied"
         # crash); restart it so TTL fixing and DNS don't silently stop.
         # At most one restart per tick, so a crash loop can't spin the CPU.
         pidof tether_shield >/dev/null || start_daemon
+        # Follows DOH_LOCAL / DOH_ENABLED and whether the daemon is up.
+        apply_local_dns
 
         # TTL engine switched (eBPF attached, or fell back / turned off):
         # rebuild the queue rules to match.
@@ -369,6 +451,8 @@ CONF_STAMP="$MODDIR/.config_applied"
         # kernel default TTL and the daemon in sync with it.
         if [ "$CONF" -nt "$CONF_STAMP" ]; then
             : > "$CONF_STAMP"
+            : > "$PKG_STAMP"
+            apply_split_exclusions
             old_ttl="$TTL"
             old_queue="$QUEUE"
             read_net_settings
@@ -392,6 +476,12 @@ CONF_STAMP="$MODDIR/.config_applied"
             fi
         fi
 
+        # An excluded app installed (or reinstalled) after boot.
+        if [ "$PACKAGES_LIST" -nt "$PKG_STAMP" ]; then
+            : > "$PKG_STAMP"
+            apply_split_exclusions
+        fi
+
         if conf_enabled TCP_LOW_LATENCY 1; then want_ll=1; else want_ll=0; fi
         if [ "$want_ll" != "$low_latency" ]; then
             if [ "$want_ll" = 1 ]; then apply_sysctls "$LL_SETTINGS"; else apply_sysctls "$LL_ORIGINALS"; fi
@@ -403,11 +493,10 @@ CONF_STAMP="$MODDIR/.config_applied"
             *MASQUERADE*) active=1 ;;
             *) active=0 ;;
         esac
-        find_upstreams "$nat_rules"
         if conf_enabled BUFFERBLOAT_QOS 1; then qos=1; else qos=0; fi
         if conf_enabled WIFI_POWER_SAVE_LOCK 1; then psl=1; else psl=0; fi
         scan_ifaces
-        state="$active|$qos|$psl|$TETHER_IFACES|$UPSTREAM_IFACES"
+        state="$active|$qos|$psl|$TETHER_IFACES"
 
         if [ "$state" != "$applied" ]; then
             for i in $qos_ifaces; do tc qdisc del dev "$i" root 2>/dev/null; done
@@ -416,9 +505,12 @@ CONF_STAMP="$MODDIR/.config_applied"
             psl_ifaces=""
             if [ "$active" = 1 ]; then
                 if [ "$qos" = 1 ]; then
-                    # Several clients share the hotspot links and the
-                    # tethering uplink, so both get fair queueing.
-                    for i in $TETHER_IFACES $UPSTREAM_IFACES; do
+                    # Several clients share the hotspot links, so they get
+                    # fair queueing. The cellular uplink does not: its
+                    # transmit queue stalls for 100 ms and more while the
+                    # modem waits for an uplink grant, and codel takes that
+                    # for congestion and drops packets that were fine.
+                    for i in $TETHER_IFACES; do
                         case " $qos_ifaces " in *" $i "*) continue ;; esac
                         qos_attach "$i" && qos_ifaces="$qos_ifaces $i"
                     done

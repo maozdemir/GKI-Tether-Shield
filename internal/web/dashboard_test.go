@@ -214,11 +214,15 @@ func TestDashboardFallbacksMatchTheDaemonDefaults(t *testing.T) {
 			t.Errorf("%s: dashboard falls back to %v, daemon default %q", field, m, want)
 		}
 	}
+	// An empty app list is valid, so this one falls back only when missing.
+	if m := regexp.MustCompile(`cfg\.SPLIT_EXCLUDE_APPS \?\? '([^']*)'`).FindStringSubmatch(d.script); m == nil || m[1] != c.SplitExcludeApps {
+		t.Errorf("SPLIT_EXCLUDE_APPS: dashboard falls back to %v, daemon default %q", m, c.SplitExcludeApps)
+	}
 	off := regexp.MustCompile(`DEFAULT_OFF = new Set\(\[([^\]]*)\]\)`).FindStringSubmatch(d.script)
 	for key, on := range map[string]bool{
 		"TCP_SPLIT": c.TcpSplit, "SPLIT_DISORDER": c.SplitDisorder, "FAKE_PACKET": c.FakePacket,
 		"BLOCK_QUIC": c.BlockQUIC, "DOH_ENABLED": c.DohEnabled, "BUFFERBLOAT_QOS": c.BufferbloatQoS,
-		"WIFI_POWER_SAVE_LOCK": c.WifiPowerSaveLock, "TCP_LOW_LATENCY": c.TcpLowLatency,
+		"WIFI_POWER_SAVE_LOCK": c.WifiPowerSaveLock, "TCP_LOW_LATENCY": c.TcpLowLatency, "DOH_LOCAL": c.DohLocal,
 	} {
 		if off == nil || strings.Contains(off[1], "'"+key+"'") == on {
 			t.Errorf("%s: default %v, but DEFAULT_OFF is %v", key, on, off)
@@ -236,7 +240,7 @@ func TestRiskySettingsHaveWarnings(t *testing.T) {
 	}
 	for _, id := range []string{
 		"riskGeneral", "riskTtl", "riskSplitOff", "riskDisorder", "riskFake",
-		"riskFooling", "riskFakeTtl", "riskQuic", "riskDoh",
+		"riskFooling", "riskFakeTtl", "riskQuic", "riskDoh", "riskDohLocal",
 	} {
 		if !ids[id] {
 			t.Errorf("no warning element %s", id)

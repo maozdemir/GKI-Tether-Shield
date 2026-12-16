@@ -86,6 +86,7 @@ Lastly, legacy userspace daemons ran a single-threaded queue and modified payloa
 - Splits the first data segment **inside the server name** (TLS SNI / HTTP Host) using raw socket injection, so no single packet carries the full name; falls back to a fixed byte position (`SPLIT_MODE=fixed`). Works over IPv4 and IPv6.
 - **Large TLS hellos:** a hello spread over several packets (post-quantum key shares) is followed, so the name is cut even when it arrives in a later packet. Packets are never held back.
 - **Custom cuts and disorder:** `SPLIT_MODE=custom` cuts at every `SPLIT_CUTS` position (byte numbers or `sni`, `midsni`, `endsni` with offsets); `SPLIT_DISORDER=1` sends the pieces last first.
+- **Apps that refuse split handshakes:** `SPLIT_EXCLUDE_APPS` lists package names (comma-separated) whose web connections are never split. The default is `com.pozitron.iscep` (İşCep), which reports "no internet" when its handshake arrives in pieces. Leave it empty to split every app. Only apps on the phone itself can be excluded, not hotspot clients. In the WebUI, **Apps that skip splitting** has an app picker with search (names and icons under KernelSU and KernelSU Next, package names elsewhere).
 - Optionally sends a **fake packet** before each web handshake (`FAKE_PACKET`, off by default; zapret's `--dpi-desync=fake`): a copy carrying a host name of your choice (`FAKE_SNI`). `FAKE_FOOLING` picks what keeps the website from accepting it: `ttl` (expires on the way, `FAKE_TTL`), `badseq`, `badsum` or `md5sig` (not every server rejects it). The default is `ttl,md5sig`, so a TTL set too high is still caught by many servers. Works with splitting on or off.
 - Optionally rejects HTTP/3 (QUIC, UDP 443) so browsers fall back to TCP, where splitting applies (`BLOCK_QUIC`, off by default).
 - Evades SNI-based DPI middleboxes and domain filtering for all tethered clients (Windows, macOS, iOS, Android, Linux, consoles).
@@ -105,10 +106,12 @@ Lastly, legacy userspace daemons ran a single-threaded queue and modified payloa
 - **Automatic Fallback:** if DoH fails (or DoH is switched off), queries fall back to plain UDP `1.1.1.1:53` so name resolution keeps working. Fallback queries are **not encrypted**; the dashboard counts them and warns while DoH is failing.
 - Cached answers report their remaining TTL, so clients never cache longer than the record allows.
 - **Zero Configuration:** Tethered devices require no manual DNS setup.
+- **The phone itself (optional, `DOH_LOCAL=1`):** by default only hotspot clients use the proxy; the phone's own apps follow Android's Private DNS, which already encrypts their lookups when set. With Private DNS off or on "Automatic", turn on **Also encrypt this phone's DNS** to send the phone's plain port-53 lookups through the proxy too. VPNs' DNS and Private DNS (port 853) are left alone, and the redirect is removed whenever the daemon isn't running.
 
 ### 4. 🎮 Anti-Bufferbloat Fair Queueing (`fq_codel` QoS)
-- Applies Fair Queueing with Controlled Delay (`fq_codel`) on the hotspot interfaces and the actual uplink (taken from Android's tethering NAT rule) while the hotspot is active, so several clients share the link fairly, and removes it afterwards.
-- Multi-queue links (root `mq`) keep their queues and get `fq_codel` on each one, so the modem's per-queue flow control keeps working.
+- Applies Fair Queueing with Controlled Delay (`fq_codel`) on the hotspot interfaces while the hotspot is active, so several clients share the link fairly, and removes it afterwards.
+- The cellular uplink is left with its own queueing: while the modem waits for an uplink grant its queue stalls for 100 ms or more, which codel takes for congestion, dropping packets that were fine.
+- Multi-queue links (root `mq`) keep their queues and get `fq_codel` on each one, so per-queue flow control keeps working.
 - Dynamically separates latency-sensitive gaming packets (low-payload UDP) from bulk downloads and 4K video streams, preventing ping spikes under heavy load.
 - Optional low-latency TCP sysctls (`tcp_notsent_lowat=16384`, `tcp_slow_start_after_idle=0`, `tcp_autocorking=0`; original values restored when disabled) and an enlarged `nf_conntrack_max=262144`.
 
@@ -157,6 +160,7 @@ GKI-Tether-Shield includes a modern configuration interface designed to never cl
   su -c ttlshield restart    # Restart the background daemon
   su -c "ttlshield config get"                       # Current settings as JSON
   su -c "ttlshield config set '{\"DOH_PROVIDER\":\"quad9\"}'"  # Change settings (same as the WebUI)
+  su -c "ttlshield apps"            # Installed apps with their UIDs (for SPLIT_EXCLUDE_APPS)
   su -c "ttlshield ebpf-selftest"   # Can this phone run the eBPF TTL engine? ("ok" or the reason)
   ```
 
@@ -187,6 +191,7 @@ SPLIT_MODE=auto
 SPLIT_CUTS=1,midsni
 # Send the pieces in reverse order
 SPLIT_DISORDER=0
+SPLIT_EXCLUDE_APPS=com.pozitron.iscep
 # Reject HTTP/3 (QUIC, UDP 443) so browsers fall back to TCP, where splitting applies
 BLOCK_QUIC=0
 # Send a decoy handshake before the real one that the website never accepts.
@@ -202,6 +207,7 @@ QUEUE_NUM=6464
 
 # Transparent Encrypted DNS (DNS-over-HTTPS)
 DOH_ENABLED=1
+DOH_LOCAL=0           # 1 = the phone's own lookups too (not needed with Private DNS)
 # Options: cloudflare, quad9, google, adguard
 DOH_PROVIDER=cloudflare
 
@@ -272,6 +278,7 @@ Example output:
   "ipv6_packets": 13,
   "ttl_modified": 1284,
   "tcp_split_packets": 312,
+  "split_send_errors": 0,
   "doh_queries": 84,
   "dns_cache_hits": 29,
   "dns_fallback_queries": 0,
@@ -288,7 +295,7 @@ Example output:
   "version_code": 420
 }
 ```
-`ttl_engine` is the engine actually running; it differs from `ttl_engine_setting` only when eBPF was refused, and `ttl_engine_error` then says why. (Trimmed: the full output also has `bufferbloat_qos`, `dns_last_fallback` and `updated_at`.)
+`ttl_engine` is the engine actually running; it differs from `ttl_engine_setting` only when eBPF was refused, and `ttl_engine_error` then says why. `split_send_errors` counts split handshake pieces the kernel refused to send; it should stay at 0, and if it climbs, handshakes are stalling until TCP retransmits them. (Trimmed: the full output also has `bufferbloat_qos`, `dns_last_fallback` and `updated_at`.)
 
 ---
 

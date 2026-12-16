@@ -6,9 +6,11 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"sync/atomic"
 	"testing"
 
 	"github.com/maozdemir/GKI-Tether-Shield/internal/config"
+	"github.com/maozdemir/GKI-Tether-Shield/internal/stats"
 )
 
 // captureSender records injected packets instead of sending them.
@@ -153,6 +155,58 @@ func TestProcessPacketFixesTTLWithoutSplitting(t *testing.T) {
 	}
 }
 
+// Every piece gets a copy of the TCP header: a SYN with data (TCP Fast Open)
+// or a FIN would be repeated on each piece, so such segments go out whole.
+func TestProcessPacketLeavesControlSegmentsWhole(t *testing.T) {
+	hello := captureClientHello(t, "blocked.example.com")
+	for name, flags := range map[string]byte{
+		"SYN with data (TFO)": tcpFlagSYN,
+		"data with FIN":       0x10 | tcpFlagFIN,
+		"RST":                 0x10 | tcpFlagRST,
+		"URG":                 0x10 | tcpFlagURG,
+	} {
+		c := config.Default
+		c.FakePacket = true
+		raw := &captureSender{}
+		v4 := buildIPv4TCP(5, 443, hello)
+		v4[8] = 63
+		v4[20+13] = flags
+		if verdict, data := processPacket(v4, raw, &c); verdict != NF_ACCEPT || data == nil || data[8] != c.TargetTTL {
+			t.Errorf("%s (IPv4): must be accepted whole with its TTL fixed", name)
+		}
+		v6 := buildIPv6TCP(443, hello, 63)
+		v6[ipv6HeaderLen+13] = flags
+		if verdict, data := processPacket(v6, raw, &c); verdict != NF_ACCEPT || data == nil || data[7] != c.TargetTTL {
+			t.Errorf("%s (IPv6): must be accepted whole with its hop limit fixed", name)
+		}
+		if len(raw.v4)+len(raw.v6) != 0 {
+			t.Errorf("%s: sent %d split pieces or decoys", name, len(raw.v4)+len(raw.v6))
+		}
+	}
+}
+
+// Neighbor Discovery needs hop limit 255 and MLD / traceroute probes need 1,
+// so they pass through the NFQUEUE engine unchanged, as in the eBPF one.
+func TestProcessPacketLeavesLinkControlTrafficAlone(t *testing.T) {
+	c := config.Default
+	raw := &captureSender{}
+	nd := buildIPv6TCP(6881, []byte("x"), 255)
+	nd[6] = 58 // ICMPv6
+	mld := buildIPv6TCP(6881, []byte("x"), 1)
+	mld[6] = 0 // hop-by-hop options
+	probe := buildIPv4TCP(5, 6881, []byte("x"))
+	probe[8] = 1
+	for name, pkt := range map[string][]byte{"ND": nd, "MLD": mld, "IPv4 TTL 1": probe} {
+		if verdict, data := processPacket(pkt, raw, &c); verdict != NF_ACCEPT || data != nil {
+			t.Errorf("%s: must be accepted unmodified", name)
+		}
+	}
+	other := buildIPv6TCP(6881, []byte("x"), 255) // TCP, not ND
+	if _, data := processPacket(other, raw, &c); data == nil || data[7] != c.TargetTTL {
+		t.Error("non-ICMPv6 hop limit 255 must still be rewritten")
+	}
+}
+
 func TestProcessPacketSkipsIPv6ExtensionHeaders(t *testing.T) {
 	pkt := buildIPv6TCP(443, captureClientHello(t, "example.com"), 63)
 	pkt[6] = 0 // hop-by-hop options header instead of TCP
@@ -180,5 +234,25 @@ func TestProcessPacketRespectsDisabledSplit(t *testing.T) {
 	c.TcpSplit = false
 	if verdict, _ := processPacket(pkt, raw, &c); verdict != NF_ACCEPT || len(raw.v4) != 0 {
 		t.Fatal("TCP_SPLIT=0 must not split")
+	}
+}
+
+// A piece refused after the first one went out can't be taken back: the
+// original is still dropped, and the failure is counted.
+func TestSendSplitCountsLateSendFailures(t *testing.T) {
+	before := atomic.LoadUint64(&stats.SplitSendErrors)
+	sent := 0
+	send := func([]byte) error {
+		sent++
+		if sent > 1 {
+			return errors.New("ENOBUFS")
+		}
+		return nil
+	}
+	if !sendSplit(send, [][]byte{{1}, {2}, {3}}, false) {
+		t.Fatal("the first piece went out, so the original must be dropped")
+	}
+	if got := atomic.LoadUint64(&stats.SplitSendErrors) - before; got != 2 {
+		t.Fatalf("counted %d send errors, want 2", got)
 	}
 }

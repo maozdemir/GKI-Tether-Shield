@@ -39,7 +39,7 @@ func TestRunCLIConfigGetAndStatus(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	for args, wantPath := range map[string]string{"config get": "/api/config", "status": "/api/stats"} {
+	for args, wantPath := range map[string]string{"config get": "/api/config", "status": "/api/stats", "apps": "/api/apps"} {
 		var out, errOut bytes.Buffer
 		code, handled := Run(strings.Fields(args), srv.URL, &out, &errOut)
 		if !handled || code != 0 || !strings.Contains(out.String(), wantPath) {

@@ -240,6 +240,41 @@ func TestFakeSNISetting(t *testing.T) {
 	}
 }
 
+func TestSplitExcludeAppsSetting(t *testing.T) {
+	if Default.SplitExcludeApps != "com.pozitron.iscep" {
+		t.Fatalf("default excluded apps %q", Default.SplitExcludeApps)
+	}
+	if got := Parse(Default, strings.NewReader("SPLIT_EXCLUDE_APPS= com.a.b , com.c.d,com.a.b\n")); got.SplitExcludeApps != "com.a.b,com.c.d" {
+		t.Fatalf("parsed %q", got.SplitExcludeApps)
+	}
+	if got := Parse(Default, strings.NewReader("SPLIT_EXCLUDE_APPS=\n")); got.SplitExcludeApps != "" {
+		t.Fatalf("an empty list must split every app, got %q", got.SplitExcludeApps)
+	}
+	for _, bad := range []string{"iscep", "com.a.b;reboot", "com.a.b $(id)", "1com.a", "com..a"} {
+		if got := Parse(Default, strings.NewReader("SPLIT_EXCLUDE_APPS="+bad+"\n")); got.SplitExcludeApps != Default.SplitExcludeApps {
+			t.Errorf("%q accepted as %q", bad, got.SplitExcludeApps)
+		}
+		if _, err := ApplyUpdate(Default, map[string]any{"SPLIT_EXCLUDE_APPS": bad}); err == nil {
+			t.Errorf("API accepted %q", bad)
+		}
+	}
+	next, err := ApplyUpdate(Default, map[string]any{"SPLIT_EXCLUDE_APPS": "com.pozitron.iscep, com.example.bank"})
+	if err != nil || next.SplitExcludeApps != "com.pozitron.iscep,com.example.bank" {
+		t.Fatalf("API update: %q, %v", next.SplitExcludeApps, err)
+	}
+	// An update that doesn't name the key (the WebUI form) keeps the list.
+	if kept, _ := ApplyUpdate(next, map[string]any{"TCP_SPLIT": true}); kept.SplitExcludeApps != next.SplitExcludeApps {
+		t.Fatalf("list lost on an unrelated update: %q", kept.SplitExcludeApps)
+	}
+	path := filepath.Join(t.TempDir(), "config.conf")
+	if err := SaveFile(path, next); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadFile(path, Default); got.SplitExcludeApps != next.SplitExcludeApps {
+		t.Fatalf("round trip through config.conf: %q", got.SplitExcludeApps)
+	}
+}
+
 // The name goes into config.conf and into an HTTP header, so anything that
 // is not a plain host name is refused.
 func TestFakeSNIRejectsWhatIsNotAHostName(t *testing.T) {
@@ -333,5 +368,25 @@ func TestFakeFoolingSetting(t *testing.T) {
 func TestShippedConfigMatchesDefaults(t *testing.T) {
 	if got := LoadFile("../../config.conf", Config{}); got != Default {
 		t.Fatalf("config.conf:\n%+v\ndefaults:\n%+v", got, Default)
+	}
+}
+
+func TestDohLocalSetting(t *testing.T) {
+	if Default.DohLocal {
+		t.Fatal("DOH_LOCAL must default to off")
+	}
+	if c := Parse(Default, strings.NewReader("DOH_LOCAL=1\n")); !c.DohLocal {
+		t.Fatal("DOH_LOCAL=1 not parsed")
+	}
+	next, err := ApplyUpdate(Default, map[string]any{"DOH_LOCAL": "1"})
+	if err != nil || !next.DohLocal {
+		t.Fatalf("API update: %+v, %v", next.DohLocal, err)
+	}
+	path := filepath.Join(t.TempDir(), "config.conf")
+	if err := SaveFile(path, next); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadFile(path, Default); !got.DohLocal {
+		t.Fatal("DOH_LOCAL lost in a save and load")
 	}
 }
